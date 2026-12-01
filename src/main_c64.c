@@ -282,21 +282,62 @@ static void scr_blank(u8 x, u8 y, u8 n, u8 color)
 }
 
 /* effetto sonoro SID: f = frequency word, w = forma d'onda (senza gate) */
-static void sfx(u8 f, u8 w)
+static void sid_wait(u8 j)
+{
+    u32 t = (u32)clock() + j;
+    while ((u32)clock() < t) {}
+}
+
+/* nota singola: f = word di frequenza, wave = forma d'onda SENZA il bit
+   di gate (0x01), jfy = jiffy di gate. Sustain pieno e release breve:
+   suono pieno che sfuma invece di troncarsi di netto. */
+static void sid_note(u16 f, u8 wave, u8 jfy)
 {
     POKE(0xD418, 0x0F);            /* volume massimo */
-    POKE(0xD405, 0x00);            /* attacco immediato (evita attacco lento) */
-    POKE(0xD406, 0xF0);            /* sustain 15, release 0 */
-    POKE(0xD402, 0x00);            /* pulse width 50% (onda quadra squillante) */
+    POKE(0xD405, 0x00);            /* attacco immediato */
+    POKE(0xD406, 0xF3);            /* sustain 15, release breve */
+    POKE(0xD402, 0x00);            /* pulse width 50% (solo onda impulso) */
     POKE(0xD403, 0x08);
-    POKE(0xD400, f);
-    POKE(0xD401, 0x00);
-    POKE(0xD404, (u8)(w | 0x01));  /* gate on */
-    {
-        u32 t = (u32)clock() + 12;
-        while ((u32)clock() < t) {}
+    POKE(0xD400, (u8)(f & 0xFF));
+    POKE(0xD401, (u8)(f >> 8));
+    POKE(0xD404, (u8)(wave | 0x01));  /* gate on */
+    sid_wait(jfy);
+    POKE(0xD404, wave);            /* gate off */
+}
+
+/* "tock" di mossa: tick alto; sulle catture un tonfo piu' grave */
+static void sfx_move(u8 capture)
+{
+    if (capture) {
+        sid_note(0x218A, 0x10, 8);     /* triangle C5 */
+        sid_note(0x0862, 0x10, 10);    /* triangle C3: tonfo */
+    } else {
+        sid_note(0x4313, 0x10, 6);     /* triangle C6: tick */
     }
-    POKE(0xD404, w);               /* gate off */
+}
+
+/* errore: due tonfi gravi in onda quadra */
+static void sfx_error(void)
+{
+    sid_note(0x070D, 0x40, 7);
+    sid_wait(2);
+    sid_note(0x070D, 0x40, 7);
+}
+
+/* scacco: doppio beep acuto */
+static void sfx_check(void)
+{
+    sid_note(0x2A41, 0x40, 5);
+    sid_wait(2);
+    sid_note(0x2A41, 0x40, 5);
+}
+
+/* fine partita: tre note discendenti */
+static void sfx_gameover(void)
+{
+    sid_note(0x218A, 0x10, 10);
+    sid_note(0x1920, 0x10, 10);
+    sid_note(0x10C5, 0x10, 14);
 }
 
 static void scr_clear(void)
@@ -377,19 +418,24 @@ static void install_charset(void)
 
 /* CIA1 TOD ($DC08-$DC0B) = cronometro dell'umano, CIA2 TOD ($DD08-$DD0B)
  * = cronometro del computer. Il TOD gira a 50 Hz (PAL) e conta in BCD:
- * decimi, secondi, minuti, ore (bit 7 = PM). All'apertura di un segmento
- * si azzera il TOD di chi e' al tratto (con CRB bit 7 = 0 la scrittura
- * imposta l'ora; scrivendo le ore il conteggio parte) e alla chiusura si
- * legge e accumula in secondi. Lettura: le ore per prime (congelano i
- * contatori), i decimi per ultimi (li sbloccano). */
+ * decimi, secondi, minuti, ore (formato 12 ore). Semantica di scrittura
+ * (datasheet 6526 e VICE): con CRB bit 7 = 0 scrivere le ORE ferma il
+ * conteggio e scrivere i DECIMI lo fa ripartire: quindi all'apertura di
+ * un segmento si scrivono ore/minuti/secondi e per ULTIMI i decimi.
+ * Lettura: le ore per prime (congelano i contatori), i decimi per ultimi
+ * (li sbloccano). Il tempo trascorso e' la differenza (mod 12 ore) tra la
+ * lettura attuale e quella fatta all'apertura del segmento: cosi' non conta
+ * come ambiguita' del formato 12 ore (l'ora 0 puo' leggersi 0, 1 o 12). */
 #define CIA1_TOD 0xDC08
 #define CIA2_TOD 0xDD08
+#define TOD_HALF 43200UL                /* 12 ore in secondi */
 
 #define SEG_PLAYER 0
 #define SEG_AI     1
 
 static u32 plSec, aiSec;
 static u8  segWho;
+static u32 seg0[2];                  /* lettura TOD all'apertura del segmento */
 
 static u8 bcd2bin(u8 v)
 {
@@ -401,43 +447,48 @@ static u32 tod_secs(u16 base)
     u8 h = PEEK((u16)(base + 3));    /* ore: congela i contatori */
     u8 m = PEEK((u16)(base + 2));
     u8 s = PEEK((u16)(base + 1));
-    u32 t;
 
     (void)PEEK(base);                /* decimi: sblocca i contatori */
-    t = (u32)(bcd2bin((u8)(h & 0x3F)) % 12) * 3600UL
-      + (u32)bcd2bin(m) * 60UL + (u32)bcd2bin(s);
-    if (h & 0x80) t += 43200UL;
-    return t;
+    return (u32)(bcd2bin((u8)(h & 0x3F)) % 12) * 3600UL
+         + (u32)bcd2bin(m) * 60UL + (u32)bcd2bin(s);
+}
+
+/* secondi trascorsi nel segmento aperto su base dall'apertura t0 */
+static u32 tod_delta(u16 base, u32 t0)
+{
+    u32 c = tod_secs(base);
+    return (c + TOD_HALF - t0) % TOD_HALF;
 }
 
 static void tod_start(u16 base)
 {
     u16 crb = (u16)(base + 7);
     POKE(crb, (u8)(PEEK(crb) & 0x7F));  /* bit 7 = 0: scrivere = impostare */
-    POKE(base, 0);                      /* decimi */
-    POKE((u16)(base + 1), 0);           /* secondi */
+    POKE((u16)(base + 3), 0);           /* ore: ferma il conteggio */
     POKE((u16)(base + 2), 0);           /* minuti */
-    POKE((u16)(base + 3), 0);           /* ore: fa partire il conteggio */
+    POKE((u16)(base + 1), 0);           /* secondi */
+    POKE(base, 0);                      /* decimi: fa ripartire il conteggio */
 }
 
 static u32 player_secs(void)
 {
-    return plSec + (segWho == SEG_PLAYER ? tod_secs(CIA1_TOD) : 0UL);
+    return plSec + (segWho == SEG_PLAYER ? tod_delta(CIA1_TOD, seg0[SEG_PLAYER]) : 0UL);
 }
 
 static u32 ai_secs(void)
 {
-    return aiSec + (segWho == SEG_AI ? tod_secs(CIA2_TOD) : 0UL);
+    return aiSec + (segWho == SEG_AI ? tod_delta(CIA2_TOD, seg0[SEG_AI]) : 0UL);
 }
 
 /* chiude il segmento corrente (se diverso) e apre quello di who */
 static void seg_open(u8 who)
 {
     if (segWho == who) return;
-    if (segWho == SEG_PLAYER) plSec += tod_secs(CIA1_TOD);
-    else                      aiSec += tod_secs(CIA2_TOD);
+    if (segWho == SEG_PLAYER) plSec += tod_delta(CIA1_TOD, seg0[SEG_PLAYER]);
+    else                      aiSec += tod_delta(CIA2_TOD, seg0[SEG_AI]);
     segWho = who;
     tod_start(who == SEG_PLAYER ? CIA1_TOD : CIA2_TOD);
+    seg0[who] = tod_secs(who == SEG_PLAYER ? CIA1_TOD : CIA2_TOD);
 }
 
 /* azzera entrambi i cronometri (nuova partita) */
@@ -447,6 +498,8 @@ static void timers_reset(void)
     segWho = SEG_PLAYER;
     tod_start(CIA1_TOD);
     tod_start(CIA2_TOD);
+    seg0[SEG_PLAYER] = tod_secs(CIA1_TOD);
+    seg0[SEG_AI] = tod_secs(CIA2_TOD);
 }
 
 /* m:ss da secondi */
@@ -704,6 +757,8 @@ static void apply_move(u16 m)
     u8 to = M_TO(m);
     u8 t = PT(board[from]);
     u8 oh2 = h2;
+    u8 capture = (u8)(board[to] ||
+                 (t == PAWN && (u8)(to & 7) != (u8)(from & 7) && !board[to]));
     char san[10];              /* SAN max 8 caratteri + '+' + NUL */
     u8 complex = (t == KING && ((u8)(to-from) == 2 || (u8)(from-to) == 2)) ||
                  (t == PAWN && !board[to] && (u8)(to & 7) != (u8)(from & 7));
@@ -721,6 +776,7 @@ static void apply_move(u16 m)
     h2 = to;
     joyFrom = 0xFF;
     joyCursor = 0xFF;
+    sfx_move(capture);         /* "tock" di mossa, come chessui */
 
     if (complex) {
         draw_board();
@@ -842,7 +898,7 @@ static u16 get_human_move(void)
                     if (mv != MOVE_NONE) return mv;
                 }
                 scr_puts(0, MSG_ROW, "bad move", COLOR_LIGHTRED);
-                sfx(228, 0x20);
+                sfx_error();
                 klen = 0;
                 continue;
             }
@@ -884,13 +940,13 @@ static u16 get_human_move(void)
                         paint_sq(joyFrom);
                     } else {
                         scr_puts(0, MSG_ROW, "not yours", COLOR_LIGHTRED);
-                        sfx(228, 0x20);
+                        sfx_error();
                     }
                 } else {
                     u16 mv = move_from_squares(joyFrom, joyCursor);
                     if (mv != MOVE_NONE) return mv;
                     scr_puts(0, MSG_ROW, "bad move", COLOR_LIGHTRED);
-                    sfx(228, 0x20);
+                    sfx_error();
                     {
                         u8 oldFrom = joyFrom;
                         joyFrom = 0xFF;
@@ -975,7 +1031,7 @@ static void menu_run(void)
             else if (cur == 4) human = WHITE;
             else if (cur == 5) human = BLACK;
             else return;
-            sfx(93, 0x40);
+            sfx_move(0);
             menu_draw(cur);
             continue;
         }
@@ -988,6 +1044,7 @@ static void game_over(const char *msg)
 {
     u8 i;
 
+    sfx_gameover();
     for (i = 0; i < PANEL_W; i++) {
         scr_put(i, OVER_ROW, 0x20, COLOR_BLACK);
         scr_put(i, OVER_KEY_ROW, 0x20, COLOR_BLACK);
@@ -1005,7 +1062,7 @@ static void undo_pair(void)
     u8 i;
     if (!histN) {
         scr_puts(0, MSG_ROW, "no undo", COLOR_LIGHTRED);
-        sfx(228, 0x20);
+        sfx_error();
         return;
     }
     histN = (histN >= 2) ? (u8)(histN - 2) : 0;
@@ -1058,7 +1115,7 @@ static u8 game_loop(void)
 
         if (in_check()) {
             scr_puts(0, CHECK_ROW, "CHECK!", COLOR_YELLOW);
-            sfx(47, 0x40);
+            sfx_check();
         } else
             scr_blank(0, CHECK_ROW, 8, COLOR_BLACK);
 
@@ -1070,7 +1127,6 @@ static u8 game_loop(void)
             if (m == UNDO_REQ) { undo_pair(); continue; }
             if (m == MOVE_NONE) return 1;
             apply_move(m);
-            sfx(93, 0x40);
         } else {
             scr_puts(0, PROMPT_ROW, "thinking...", COLOR_WHITE);
             t0 = (u32)clock();
@@ -1078,7 +1134,6 @@ static u8 game_loop(void)
             t1 = (u32)clock();
             if (m == MOVE_NONE) continue;
             apply_move(m);
-            sfx(93, 0x40);
             aiScore = score;
             aiTicks = (u32)(t1 - t0);
         }

@@ -17,7 +17,9 @@ build.
   `O-O`/`O-O-O`, `=Q`, `+`/`#`.
 - Undo of the last move pair with `u`; back to the menu with `q`.
 - Input by keyboard (`e2e4`) or joystick (port 2, fallback port 1).
-- SID sound effects: valid move, invalid move, check.
+- SID sound effects (as in esp32chess `chessui`): "tock" per move (heavier
+  thud on captures), double beep on check, descending jingle at game over,
+  low double thud on errors.
 - English UI, title `CHESS 2026`.
 - Incremental board redraw (only the affected squares after a move).
 

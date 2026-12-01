@@ -66,6 +66,7 @@ typedef unsigned long  u32;
 #define M_TO(m)         ((u8)(((m) >> 7) & 0x7F))
 #define M_PROMO(m)      ((u8)(((m) >> 14) & 3))
 #define MOVE_NONE       ((u16)0xFFFF)
+#define THINK_ABORT     ((u16)0xFFFC)  /* think(): ricerca interrotta da pollAbort */
 
 #define PROMO_N 0
 #define PROMO_B 1
@@ -130,5 +131,9 @@ u8   fifty_moves(void);
 u8   insufficient_material(void);
 
 u16  parse_move(const char *s);   /* "e2e4", "e2-e4", "e7e8q" -> mossa o MOVE_NONE */
+
+/* callback opzionale chiamata da think() durante la ricerca:
+   ritorna 1 per interrompere subito (think restituisce THINK_ABORT) */
+extern u8 (*pollAbort)(void);
 
 #endif /* CHESS_H */

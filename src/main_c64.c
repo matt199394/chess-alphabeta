@@ -16,6 +16,7 @@
 static u8 flip;
 static u8 level;
 static u8 h1, h2;                 /* ultima mossa (0xFF = nessuna) */
+static u8 lastMover;              /* colore di chi ha fatto l'ultima mossa */
 static u8 depth;
 static u32 nodeLimit;
 static u8 joyCursor;              /* casa 0x88 del cursore joystick */
@@ -533,7 +534,9 @@ static u8 square_color(u8 sq)
     u8 rank = (u8)(sq >> 4);
     u8 file = (u8)(sq & 7);
 
-    if (sq == h2 || sq == joyFrom) return COLOR_YELLOW;
+    /* ultima mossa: giallo se l'ha fatta l'umano, rosa se l'ha fatta l'AI */
+    if (sq == h2) return (lastMover == human) ? COLOR_YELLOW : COLOR_LIGHTRED;
+    if (sq == joyFrom) return COLOR_YELLOW;
     if (sq == joyCursor) return COLOR_CYAN;
     /* a1 scura: (traversa+colonna) pari -> scura, dispari -> chiara */
     return ((rank + file) & 1) ? COLOR_GRAY3 : COLOR_BLUE;
@@ -785,6 +788,7 @@ static void apply_move(u16 m)
     hist_push(m, san);
     h1 = from;
     h2 = to;
+    lastMover = PC(board[to]);
     joyFrom = 0xFF;
     joyCursor = 0xFF;
     sfx_move(capture);         /* "tock" di mossa, come chessui */
@@ -904,7 +908,7 @@ static u16 get_human_move(void)
         if (kbhit()) {
             int c = cgetc();
             if (klen == 0 && (c == 'u' || c == 'U')) return UNDO_REQ;
-            if (klen == 0 && (c == 'q' || c == 'Q')) return MENU_REQ;
+            if (c == 'q' || c == 'Q') return MENU_REQ;   /* 'q': menu sempre */
             if (c == 13 || c == 10) {
                 kb[klen] = 0;
                 if (klen == 0) continue;
@@ -1065,16 +1069,26 @@ static void game_over(const char *msg)
         scr_put(i, OVER_KEY_ROW, 0x20, COLOR_BLACK);
     }
     scr_puts(0, OVER_ROW, msg, COLOR_YELLOW);
-    scr_puts(0, OVER_KEY_ROW, "press a key", COLOR_WHITE);
-    cgetc();
+    scr_puts(0, OVER_KEY_ROW, "q:menu", COLOR_WHITE);
+    for (;;) {
+        int c = cgetc();
+        if (c == 'q' || c == 'Q') return;
+    }
 }
 
 /* annulla la mossa dell'umano e la risposta del computer ('u' nel gioco):
  * a livello di partita il motore mantiene un solo livello di undo, quindi
  * si riparte dalla posizione iniziale e si rigiocano le semimosse restanti */
+/* annulla la mossa dell'umano e la risposta del computer ('u' nel gioco):
+ * a livello di partita il motore mantiene un solo livello di undo, quindi
+ * si riparte dalla posizione iniziale e si rigiocano le semimosse restanti;
+ * il ridisegno e' incrementale: solo le case cambiate */
 static void undo_pair(void)
 {
+    u8  oldB[128];
+    u8  oh1 = h1, oh2 = h2, ojc = joyCursor, ojf = joyFrom;
     u16 i, m;
+    u8  sq;
     char san[10];
 
     if (histLen < 2) {
@@ -1082,6 +1096,7 @@ static void undo_pair(void)
         sfx_error();
         return;
     }
+    memcpy(oldB, board, sizeof(oldB));
     histLen -= 2;
     new_game();
     histN = 0;
@@ -1095,24 +1110,23 @@ static void undo_pair(void)
     if (histLen) {
         h1 = M_FROM(gameHist[histLen - 1]);
         h2 = M_TO(gameHist[histLen - 1]);
+        lastMover = PC(board[h2]);
     } else {
         h1 = h2 = 0xFF;
     }
-    draw_board();
-    show_history();
-}
+    joyFrom = 0xFF;
+    joyCursor = 0xFF;
 
-static void restart_game(void)
-{
-    new_game();
-    h1 = h2 = 0xFF;
-    histN = 0;
-    histBase = 0;
-    histLen = 0;
-    aiScore = 0;
-    aiTicks = 0;
-    timers_reset();
-    draw_board();
+    /* ridisegno incrementale: case con contenuto cambiato + evidenziazioni */
+    for (sq = 0; sq < 128; sq++) {
+        if (sq & 0x88) continue;
+        if (oldB[sq] != board[sq]) draw_square(sq);
+    }
+    if (oh1 != h1) { draw_square(oh1); draw_square(h1); }
+    if (oh2 != h2) { draw_square(oh2); draw_square(h2); }
+    if (ojc != 0xFF) draw_square(ojc);
+    if (ojf != 0xFF && ojf != ojc) draw_square(ojf);
+    show_history();
 }
 
 /* 1 = esci dal programma (RUN-STOP / '.'), 0 = torna al menu ('q') */
@@ -1130,12 +1144,11 @@ static u8 game_loop(void)
                 game_over(side == WHITE ? "BLACK WINS" : "WHITE WINS");
             else
                 game_over("STALEMATE");
-            restart_game();
-            continue;
+            return 0;
         }
-        if (fifty_moves()) { game_over("50 MOVE DRAW"); restart_game(); continue; }
-        if (repetition_count() >= 2) { game_over("REPETITION"); restart_game(); continue; }
-        if (insufficient_material()) { game_over("MATERIAL"); restart_game(); continue; }
+        if (fifty_moves()) { game_over("50 MOVE DRAW"); return 0; }
+        if (repetition_count() >= 2) { game_over("REPETITION"); return 0; }
+        if (insufficient_material()) { game_over("MATERIAL"); return 0; }
 
         if (in_check()) {
             scr_puts(0, CHECK_ROW, "CHECK!", COLOR_YELLOW);
@@ -1156,12 +1169,25 @@ static u8 game_loop(void)
             t0 = (u32)clock();
             m = think(depth, nodeLimit, &score);
             t1 = (u32)clock();
+            if (m == THINK_ABORT) return 0;   /* 'q' durante il pensiero */
             if (m == MOVE_NONE) continue;
             apply_move(m);
             aiScore = score;
             aiTicks = (u32)(t1 - t0);
         }
     }
+}
+
+/* callback della ricerca (chiamata da think() a ogni mossa di radice):
+ * consuma il tasto 'q' per tornare al menu anche mentre l'AI pensa */
+static u8 menu_check(void)
+{
+    if (!kbhit()) return 0;
+    {
+        int c = cgetc();
+        if (c == 'q' || c == 'Q') return 1;
+    }
+    return 0;
 }
 
 int main(void)
@@ -1174,6 +1200,7 @@ int main(void)
     POKE(0xD018, 0x13);                      /* schermo $8400, charset $8800 */
 
     init_engine();
+    pollAbort = menu_check;
 
     h1 = h2 = 0xFF;
     joyCursor = 0xFF;

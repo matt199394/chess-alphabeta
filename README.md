@@ -15,7 +15,11 @@ build.
   60 Hz NTSC), shown in the side panel and updated live while you think.
 - Move list in international algebraic notation (SAN), with disambiguation,
   `O-O`/`O-O-O`, `=Q`, `+`/`#`.
-- Undo of the last move pair with `u`; back to the menu with `q`.
+- Undo of the last move pair with `u` (only the changed squares are
+  redrawn); back to the menu with `q` at any time, even while the computer
+  is thinking.
+- Last-move highlight: yellow for the player's move, pink for the
+  computer's.
 - Input by keyboard (`e2e4`) or joystick (port 2, fallback port 1).
 - SID sound effects (as in esp32chess `chessui`): "tock" per move (heavier
   thud on captures), double beep on check, descending jingle at game over,
@@ -56,9 +60,9 @@ The game runs with the VIC-II in **bank 2** (`$8000-$BFFF`), selected by
 
 | Region | Address | Size | Notes |
 |---|---|---|---|
-| Program (code + RODATA + DATA) | `$0801` – `~$7231` | ~26.5 KB | BASIC stub, code, const tables (glyphs, font) |
-| BSS (static variables) | `~$720D` – `~$8001` | ~3.5 KB | engine + UI state |
-| XSEG (search buffers) | `$9000` – `~$A2BF` | 4800 B | `moveBuf`/`scoreBuf`, cleared in `init_engine()` |
+| Program (code + RODATA + DATA) | `$0801` – `~$7581` | ~27.5 KB | BASIC stub, code, const tables (glyphs, font) |
+| BSS (static variables) | `~$7582` – `~$7A30` | ~1.2 KB | engine + UI state |
+| XSEG (engine arrays + history) | `$9000` – `~$B011` | ~8.2 KB | `moveBuf`/`scoreBuf`, zobrist tables, `keyHist`, `gameHist`; cleared/initialized in `init_engine()` |
 | Screen (video matrix) | `$8400` – `$87E7` | 1000 B | 40×25, `$D018` = `$13` |
 | Charset (custom) | `$8800` – `$8FFF` | 2048 B | text font + piece glyphs; the tail window `$8D80-$8E7F` stores the SAN history |
 | Color RAM | `$D800` – `$DBE7` | 1000 B | fixed hardware location |
@@ -73,9 +77,10 @@ not your RAM). Therefore:
 - with screen at `$8400` and charset at `$8800`, the BSS **must stay below
   `$8400`**, or the static variables overwrite the screen.
 
-The search buffers break this rule for the *CPU only*: they live in
-`XSEG` at `$9000-$BFFF`, RAM the VIC never fetches (it only reads the screen
-and the charset). The cc65 startup already switches the BASIC ROM off
+The engine arrays (search buffers, zobrist tables, `keyHist`, full game
+history) break this rule for the *CPU only*: they live in `XSEG` at
+`$9000-$BFFF`, RAM the VIC never fetches (it only reads the screen and the
+charset). The cc65 startup already switches the BASIC ROM off
 (`$01 = ...110`), so the CPU always sees RAM there. The BSS is placed right
 after the code, so **every added function/variable pushes the BSS up**. After
 any change, check `build/c64.map`: the `BSS` segment must end below `$8400`.

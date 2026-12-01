@@ -21,8 +21,14 @@ u8  halfmove;
 u8  kingSq[2];
 u16 posKey;
 u8  gamePly;
+/* keyHist sta in XSEG (RAM a $9000-$BFFF, c64-chess.cfg) per tenere il
+ * BSS sotto lo schermo a $8400; ogni voce e' scritta prima di essere
+ * letta (reset_history() imposta keyHist[0]) */
+#pragma bss-name(push, "XSEG")
 u16 keyHist[MAXKEYS];
+#pragma bss-name(pop)
 u32 nodes;
+u8 (*pollAbort)(void) = 0;       /* callback di abort (vedi chess.h) */
 
 static u8  histPly;                       /* ply della ricerca in corso */
 
@@ -59,11 +65,15 @@ static s16 npm;          /* materiale non-pedone totale: serve per il finale */
 /* tabelle                                                             */
 /* ------------------------------------------------------------------ */
 
+/* anche le tabelle zobrist e sq64 stanno in XSEG: init_engine() le
+ * inizializza sempre prima dell'uso */
+#pragma bss-name(push, "XSEG")
 static u16 zPiece[15][64];
 static u16 zCastle[16];
 static u16 zEp[8];
 static u16 zSide;
 static u8  sq64[128];
+#pragma bss-name(pop)
 
 /* indice nelle tabelle posizionali: per il bianco la traversa va
    specchiata (indice = 56 - 8*traversa + colonna, cioe' XOR 0x38 sui
@@ -227,6 +237,7 @@ void init_engine(void)
     /* XSEG non e' azzerato dal crt0 */
     memset(moveBuf, 0, sizeof(moveBuf));
     memset(scoreBuf, 0, sizeof(scoreBuf));
+    memset(keyHist, 0, sizeof(keyHist));
 }
 
 void new_game(void)
@@ -1230,6 +1241,7 @@ u16 think(u8 maxDepth, u32 maxNodes, s16 *score)
         best = -EVAL_INF;
         for (i = 0; i < n; i++) {
             m = pick_root(rootList, rootSc, n, i, prevBest);
+            if (pollAbort && pollAbort()) { histPly = 0; return THINK_ABORT; }
             if (!push_move(m)) continue;
             s = (s16)(-search((s8)(d - 1), (s16)-EVAL_INF, (s16)-alpha, 1));
             pop_move(m);

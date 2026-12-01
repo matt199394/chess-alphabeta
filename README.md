@@ -8,9 +8,10 @@ build.
 ## Features
 
 - 3×3-character board (24×24) with custom-drawn pieces in a relocated charset.
-- Human vs. computer, 4 difficulty levels (time-limited).
+- Human vs. computer and AI vs. AI, 4 difficulty levels per player (time-limited).
 - Cursor menu (joystick or CRSR keys, FIRE/RETURN/SPACE to confirm) to choose
-  level and color.
+  level and color, plus a full-screen **AI VS AI** submenu that picks the
+  strength of each engine separately (AI 1 = white, AI 2 = black).
 - Per-player chess clocks (CIA1 jiffy clock via cc65 `clock()`, 50 Hz PAL /
   60 Hz NTSC), shown in the side panel and updated live while you think.
 - Move list in international algebraic notation (SAN), with disambiguation,
@@ -19,7 +20,7 @@ build.
   redrawn); back to the menu with `q` at any time, even while the computer
   is thinking.
 - Last-move highlight: yellow for the player's move, pink for the
-  computer's.
+  computer's; in AI vs. AI games yellow = AI 1 (white), pink = AI 2 (black).
 - Input by keyboard (`e2e4`) or joystick (port 2, fallback port 1).
 - SID sound effects (as in esp32chess `chessui`): "tock" per move (heavier
   thud on captures), double beep on check, descending jingle at game over,
@@ -37,7 +38,7 @@ make clean
 ```
 
 The build links with the custom config `c64-chess.cfg` (derived from the
-default `c64.cfg`): it adds an `XRAM` memory region at `$9000-$BFFF` holding
+default `c64.cfg`): it adds an `XRAM` memory region at `$9000-$BBFF` holding
 the `XSEG` segment with the search buffers (`moveBuf`/`scoreBuf`) and the
 history table (`histTab`).
 Those buffers are zeroed explicitly in `init_engine()`, because the cc65
@@ -61,11 +62,11 @@ The game runs with the VIC-II in **bank 2** (`$8000-$BFFF`), selected by
 
 | Region | Address | Size | Notes |
 |---|---|---|---|
-| Program (code + RODATA + DATA) | `$0801` – `~$8101` | ~30 KB | BASIC stub, code, const tables (glyphs, font) |
-| BSS (static variables) | `~$811E` – `~$8238` | ~283 B | engine + UI state |
-| XSEG (engine arrays + history) | `$9000` – `~$BB49` | ~10.9 KB | `moveBuf`/`scoreBuf`, `undos`, zobrist tables, `keyHist`, `gameHist`, `histTab`, pin/killer tables; cleared/initialized in `init_engine()` |
-| Screen (video matrix) | `$8400` – `$87E7` | 1000 B | 40×25, `$D018` = `$13` |
+| Program (code + RODATA + DATA) | `$0801` – `$8447` | ~31.5 KB | BASIC stub, code, const tables (glyphs, font) |
+| BSS (static variables) | `$8464` – `$84FF` | ~156 B | engine + UI state |
+| XSEG (engine arrays + history) | `$9000` – `$BAC9` | ~10.7 KB | `moveBuf`/`scoreBuf`, `undos`, zobrist tables, `keyHist`, `gameHist`, `histTab`, `board`, pin/killer tables; cleared/initialized in `init_engine()` |
 | Charset (custom) | `$8800` – `$8FFF` | 2048 B | text font + piece glyphs; the tail window `$8D80-$8E7F` stores the SAN history |
+| Screen (video matrix) | `$BC00` – `$BFFF` | 1000 B | 40×25, `$D018` = `$F2` |
 | Color RAM | `$D800` – `$DBE7` | 1000 B | fixed hardware location |
 | Software stack | `$C000` – `$CFFF` | 4096 B | `__HIMEM__` = `$D000`, `__STACKSIZE__` = `$1000` |
 
@@ -74,17 +75,21 @@ The game runs with the VIC-II in **bank 2** (`$8000-$BFFF`), selected by
 BASIC ROM, so a charset placed at `$9000` is *ignored* (the VIC reads the ROM,
 not your RAM). Therefore:
 
-- screen and charset **must** live in `$8000-$8FFF`;
-- with screen at `$8400` and charset at `$8800`, the BSS **must stay below
-  `$8400`**, or the static variables overwrite the screen.
+- the charset **must** live in `$8000-$8FFF` (it sits at `$8800`);
+- program code, RODATA, DATA and BSS **must stay below `$8800`**, or they
+  overwrite the charset (the linker config `c64-chess.cfg` enforces this by
+  bounding the `MAIN` and `BSS` regions at `$8800`);
+- the screen sits at `$BC00`, the top of bank 2 — the VIC reads RAM there in
+  bank 2, and `$A000-$BFFF` is RAM for the CPU once BASIC is switched off.
 
 The engine arrays (search buffers, zobrist tables, `keyHist`, full game
-history) break this rule for the *CPU only*: they live in `XSEG` at
-`$9000-$BFFF`, RAM the VIC never fetches (it only reads the screen and the
-charset). The cc65 startup already switches the BASIC ROM off
+history, `board`) break the charset rule for the *CPU only*: they live in
+`XSEG` at `$9000-$BBFF`, RAM the VIC never fetches (it only reads the screen
+and the charset). The cc65 startup already switches the BASIC ROM off
 (`$01 = ...110`), so the CPU always sees RAM there. The BSS is placed right
 after the code, so **every added function/variable pushes the BSS up**. After
-any change, check `build/c64.map`: the `BSS` segment must end below `$8400`.
+any change, check `build/c64.map`: the `BSS` segment must end below `$8800`
+and `XSEG` below `$BBFF` (the screen at `$BC00` starts right after).
 
 The charset stores the piece glyphs "Don's Gambit" (extracted from
 `dongambit.png`, 24×24) **already decoded** (0 = piece pixel drawn in the

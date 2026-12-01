@@ -13,7 +13,11 @@
 #include <string.h>
 #include <time.h>
 
+/* board in XSEG per lasciare respiro al BSS sotto lo schermo (su C64
+   l'accesso e' identico); new_game() la inizializza sempre per intero */
+#pragma bss-name(push, "XSEG")
 u8  board[128];
+#pragma bss-name(pop)
 u8  side;
 u8  castle;
 s8  epSq;
@@ -22,7 +26,7 @@ u8  kingSq[2];
 u16 posKey;
 u8  gamePly;
 /* keyHist sta in XSEG (RAM a $9000-$BFFF, c64-chess.cfg) per tenere il
- * BSS sotto lo schermo a $8400; ogni voce e' scritta prima di essere
+ * BSS sotto il charset a $8800; ogni voce e' scritta prima di essere
  * letta (reset_history() imposta keyHist[0]) */
 #pragma bss-name(push, "XSEG")
 u16 keyHist[MAXKEYS];
@@ -253,6 +257,7 @@ void init_engine(void)
     memset(pinKind, 0, sizeof(pinKind));
     memset(pinStamp, 0, sizeof(pinStamp));
     memset(undos, 0, sizeof(undos));
+    memset(board, 0, sizeof(board));
 }
 
 void new_game(void)

@@ -1,8 +1,8 @@
 /* UI C64 - scacchiera 3x3 con pezzi disegnati (charset custom in banca VIC 2).
-   Schermo a $8400, charset a $8800; il pannello dei testi sta a sinistra.
-   In banca 2 il VIC vede RAM solo in $8000-$8FFF ($9000-$9FFF = char ROM,
-   $A000-$BFFF = BASIC ROM): schermo+charset devono stare lì e il BSS deve
-   restare sotto $8400 (controllare build/c64.map dopo ogni modifica). */
+   Schermo a $BC00, charset a $8800; il pannello dei testi sta a sinistra.
+   In banca 2 il VIC vede RAM ovunque tranne $9000-$9FFF (char ROM): lo
+   schermo sta in cima al banco ($BC00-$BFFF) e il programma col BSS possono
+   arrivare fino al charset a $8800 (controllare build/c64.map). */
 #include <conio.h>      /* cgetc, kbhit */
 #include <c64.h>
 #include <peekpoke.h>
@@ -15,6 +15,10 @@
 
 static u8 flip;
 static u8 level;
+static u8 aiVsAi;                 /* 1 = partita AI (bianco) contro AI (nero) */
+static u8 ai1Level = 2;           /* livello AI 1 (bianco) */
+static u8 ai2Level = 2;           /* livello AI 2 (nero) */
+static u8 humanSel = WHITE;       /* colore umano scelto nel menu (PLAY lo ripristina dopo una partita AI vs AI) */
 static u8 h1, h2;                 /* ultima mossa (0xFF = nessuna) */
 static u8 lastMover;              /* colore di chi ha fatto l'ultima mossa */
 static u8 depth;
@@ -28,7 +32,7 @@ static u32 aiTicks;
 /* cronologia per l'elenco e l'undo: ultime HIST_MAX semimosse, coppie
  * allineate (lo scarto avviene a due a due) */
 #define HIST_MAX 22
-#define HIST_LEN 512               /* semimosse conservate per l'undo */
+#define HIST_LEN 384               /* semimosse conservate per l'undo */
 static u16 histBase;              /* semimosse scartate dall'inizio partita */
 static u8  histN;
 static u16 histLen;               /* semimosse totali della partita */
@@ -47,7 +51,7 @@ static u16 gameHist[HIST_LEN];
 static u8  emptyBoard;           /* 1 = disegna la scacchiera senza pezzi (menu) */
 
 /* layout: schermo in banca VIC 2, scacchiera 3x3 caratteri per casa */
-#define SCR_BASE   0x8400         /* memoria schermo (il BSS deve restare sotto) */
+#define SCR_BASE   0xBC00         /* memoria schermo (in cima al banco VIC 2) */
 #define COL_BASE   0xD800         /* Color RAM (fissa) */
 #define CHR_BASE   0x8800         /* charset custom */
 
@@ -541,8 +545,12 @@ static u8 square_color(u8 sq)
     u8 rank = (u8)(sq >> 4);
     u8 file = (u8)(sq & 7);
 
-    /* ultima mossa: giallo se l'ha fatta l'umano, rosa se l'ha fatta l'AI */
-    if (sq == h2) return (lastMover == human) ? COLOR_YELLOW : COLOR_LIGHTRED;
+    /* ultima mossa: giallo se l'ha fatta l'umano (o l'AI1 in AI vs AI),
+       rosa se l'ha fatta l'AI (o l'AI2) */
+    if (sq == h2) {
+        if (aiVsAi) return (lastMover == WHITE) ? COLOR_YELLOW : COLOR_LIGHTRED;
+        return (lastMover == human) ? COLOR_YELLOW : COLOR_LIGHTRED;
+    }
     if (sq == joyFrom) return COLOR_YELLOW;
     if (sq == joyCursor) return COLOR_CYAN;
     /* a1 scura: (traversa+colonna) pari -> scura, dispari -> chiara */
@@ -706,7 +714,7 @@ static void win_push(u16 m, const char *san)
 }
 
 /* storico completo (per l'undo): oltre HIST_LEN semimosse l'undo copre
- * solo le ultime HIST_LEN (partite oltre 256 mosse: caso teorico) */
+ * solo le ultime HIST_LEN (partite oltre 192 mosse: caso teorico) */
 static void hist_push(u16 m, const char *san)
 {
     if (histLen < HIST_LEN) gameHist[histLen++] = m;
@@ -812,11 +820,22 @@ static void apply_move(u16 m)
     if (epCapSq != 0xFF) draw_square(epCapSq);
 }
 
+/* parametri di ricerca per livello (0 easy .. 3 strong) */
+static void set_level(u8 l)
+{
+    switch (l) {
+        case 0:  depth = 1; nodeLimit = 0; quiesceMax = 0; thinkSeconds = 0; break;
+        case 1:  depth = 4; nodeLimit = 0; quiesceMax = 2; thinkSeconds = 8; break;
+        case 2:  depth = 6; nodeLimit = 0; quiesceMax = 4; thinkSeconds = 20; break;
+        default: depth = 8; nodeLimit = 0; quiesceMax = 6; thinkSeconds = 90; break;
+    }
+}
+
 static void show_status(void)
 {
-    scr_puts(0, TIME_YOU_ROW, "YOU", COLOR_WHITE);
+    scr_puts(0, TIME_YOU_ROW, aiVsAi ? "AI1" : "YOU", COLOR_WHITE);
     scr_time(4, TIME_YOU_ROW, player_secs(), COLOR_WHITE);
-    scr_puts(0, TIME_AI_ROW, "AI", COLOR_WHITE);
+    scr_puts(0, TIME_AI_ROW, aiVsAi ? "AI2" : "AI", COLOR_WHITE);
     scr_time(4, TIME_AI_ROW, ai_secs(), COLOR_WHITE);
     lastShown = player_secs();
 
@@ -1118,8 +1137,8 @@ static void put_item(u8 y, u8 selected, const char *txt, u8 color)
 static const char *const lvName[4] = { "EASY", "MEDIUM", "HARD", "STRONG" };
 
 /* le voci gia' scelte sono in giallo, la voce sotto il cursore ha la
- * freccia; su/giu' ricircolano sui 9 elementi (4 livelli, 2 colori,
- * PLAY, CREDITS, HELP) */
+ * freccia; su/giu' ricircolano sui 10 elementi (4 livelli, 2 colori,
+ * PLAY, AI VS AI, CREDITS, HELP) */
 static void menu_draw(u8 cur)
 {
     u8 i;
@@ -1131,8 +1150,9 @@ static void menu_draw(u8 cur)
     put_item(12, (u8)(cur == 5), "BLACK",
              (u8)(human == BLACK ? COLOR_YELLOW : COLOR_WHITE));
     put_item(15, (u8)(cur == 6), "PLAY", COLOR_WHITE);
-    put_item(16, (u8)(cur == 7), "CREDITS", COLOR_WHITE);
-    put_item(17, (u8)(cur == 8), "HELP", COLOR_WHITE);
+    put_item(16, (u8)(cur == 7), "AI VS AI", COLOR_WHITE);
+    put_item(17, (u8)(cur == 8), "CREDITS", COLOR_WHITE);
+    put_item(18, (u8)(cur == 9), "HELP", COLOR_WHITE);
 }
 
 /* intestazioni del pannello menu (menu_run e ritorno dai credits) */
@@ -1152,6 +1172,58 @@ static void menu_redraw(u8 cur)
     emptyBoard = 0;
     menu_headers();
     menu_draw(cur);
+}
+
+/* sottomenu AI VS AI: livello delle due AI; 1 = via, 0 = indietro */
+static void ai_menu_draw(u8 cur)
+{
+    u8 i;
+    for (i = 0; i < 4; i++) {
+        put_item((u8)(6 + i), (u8)(i == cur), lvName[i],
+                 (u8)(ai1Level == i ? COLOR_YELLOW : COLOR_WHITE));
+        put_item((u8)(12 + i), (u8)(i + 4 == cur), lvName[i],
+                 (u8)(ai2Level == i ? COLOR_YELLOW : COLOR_WHITE));
+    }
+    put_item(17, (u8)(cur == 8), "START", COLOR_WHITE);
+}
+
+static u8 ai_menu(void)
+{
+    u8 cur = 0;
+    u8 e;
+
+    scr_clear();
+    scr_puts(16, 2, "AI VS AI", COLOR_YELLOW);
+    scr_puts(2, 5, "AI 1 (WHITE)", COLOR_WHITE);
+    scr_puts(2, 11, "AI 2 (BLACK)", COLOR_WHITE);
+    ai_menu_draw(cur);
+    scr_puts(0, 21, "JOY/CRSR FIRE", COLOR_WHITE);
+    scr_puts(0, 22, "Q:BACK", COLOR_WHITE);
+
+    for (;;) {
+        if (kbhit()) {
+            int c = cgetc();
+            if (c == 'q' || c == 'Q') return 0;
+            if (c == 0x11) e = JB_DOWN;          /* CRSR giu' */
+            else if (c == 0x91) e = JB_UP;       /* CRSR su */
+            else if (c == 13 || c == 10 || c == ' ') e = JB_FIRE;
+            else continue;
+        } else {
+            e = joy_poll();
+            if (!e) continue;
+        }
+        if (e & JB_FIRE) {
+            if (cur < 4) ai1Level = cur;
+            else if (cur < 8) ai2Level = (u8)(cur - 4);
+            else return 1;
+            sfx_move(0);
+            ai_menu_draw(cur);
+            continue;
+        }
+        cur = (e & JB_UP) ? (u8)((cur + 8) % 9) : (u8)((cur + 1) % 9);
+        sfx_menu();
+        ai_menu_draw(cur);
+    }
 }
 
 static void menu_run(void)
@@ -1175,29 +1247,40 @@ static void menu_run(void)
         }
         if (e & JB_FIRE) {
             if (cur < 4) level = cur;
-            else if (cur == 4) human = WHITE;
-            else if (cur == 5) human = BLACK;
+            else if (cur == 4) human = humanSel = WHITE;
+            else if (cur == 5) human = humanSel = BLACK;
+            else if (cur == 6) {
+                sfx_move(0);
+                aiVsAi = 0;
+                human = humanSel;    /* ripristina il colore dopo una partita AI vs AI */
+                return;
+            }
             else if (cur == 7) {
+                sfx_move(0);
+                if (!ai_menu()) {
+                    menu_redraw(cur);
+                    continue;
+                }
+                aiVsAi = 1;
+                return;
+            }
+            else if (cur == 8) {
                 sfx_move(0);
                 credits_screen();
                 menu_redraw(cur);
                 continue;
             }
-            else if (cur == 8) {
+            else {
                 sfx_move(0);
                 help_screen();
                 menu_redraw(cur);
                 continue;
             }
-            else {
-                sfx_move(0);
-                return;
-            }
             sfx_move(0);
             menu_draw(cur);
             continue;
         }
-        cur = (e & JB_UP) ? (u8)((cur + 8) % 9) : (u8)((cur + 1) % 9);
+        cur = (e & JB_UP) ? (u8)((cur + 9) % 10) : (u8)((cur + 1) % 10);
         sfx_menu();
         menu_draw(cur);
     }
@@ -1281,7 +1364,10 @@ static u8 game_loop(void)
     u32 t0, t1;
 
     for (;;) {
-        seg_open((u8)(side == human ? SEG_PLAYER : SEG_AI));
+        if (aiVsAi)
+            seg_open((u8)(side == WHITE ? SEG_PLAYER : SEG_AI));
+        else
+            seg_open((u8)(side == human ? SEG_PLAYER : SEG_AI));
 
         if (!has_legal_moves()) {
             if (in_check())
@@ -1309,6 +1395,8 @@ static u8 game_loop(void)
             apply_move(m);
         } else {
             scr_puts(0, PROMPT_ROW, "thinking...", COLOR_WHITE);
+            if (aiVsAi)
+                set_level((u8)(side == WHITE ? ai1Level : ai2Level));
             t0 = (u32)clock();
             m = think(depth, nodeLimit, &score);
             t1 = (u32)clock();
@@ -1340,7 +1428,7 @@ int main(void)
 
     install_charset();
     POKE(0xDD00, (u8)((PEEK(0xDD00) & 0xFC) | 0x01));  /* banca VIC 2 */
-    POKE(0xD018, 0x13);                      /* schermo $8400, charset $8800 */
+    POKE(0xD018, 0xF2);                      /* schermo $BC00, charset $8800 */
 
     init_engine();
     pollAbort = menu_check;
@@ -1363,12 +1451,10 @@ int main(void)
 
         flip = (human == BLACK) ? 1 : 0;
 
-        switch (level) {
-            case 0:  depth = 1; nodeLimit = 0; quiesceMax = 0; thinkSeconds = 0; break;
-            case 1:  depth = 4; nodeLimit = 0; quiesceMax = 2; thinkSeconds = 8; break;
-            case 2:  depth = 6; nodeLimit = 0; quiesceMax = 4; thinkSeconds = 20; break;
-            default: depth = 8; nodeLimit = 0; quiesceMax = 6; thinkSeconds = 90; break;
-        }
+        if (aiVsAi)
+            human = 0xFF;            /* nessun lato umano */
+        else
+            set_level(level);
 
         new_game();
         histN = 0;

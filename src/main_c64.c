@@ -892,7 +892,7 @@ static void title_screen(void)
     sid_note(0x1920, 0x10, 8);
     sid_note(0x218A, 0x10, 14);
 
-    scr_puts(12, 22, "PRESS ANY KEY", COLOR_WHITE);
+    scr_puts(13, 22, "PRESS ANY KEY", COLOR_WHITE);
     cgetc();
 }
 
@@ -919,23 +919,22 @@ static void credits_screen(void)
 static void help_screen(void)
 {
     scr_clear();
-    scr_puts(16, 2, "HELP", COLOR_YELLOW);
+    scr_puts(18, 2, "HELP", COLOR_YELLOW);
 
     scr_puts(2, 4, "KEYS", COLOR_WHITE);
     scr_puts(2, 5, "E2E4+RETURN : MOVE", COLOR_LIGHTGREEN);
     scr_puts(2, 6, "JOYSTICK+FR : SELECT", COLOR_LIGHTGREEN);
     scr_puts(2, 7, "U           : UNDO", COLOR_LIGHTGREEN);
     scr_puts(2, 8, "Q           : MENU", COLOR_LIGHTGREEN);
-    scr_puts(2, 9, ". OR STOP   : MENU", COLOR_LIGHTGREEN);
 
-    scr_puts(2, 11, "ENGINE", COLOR_WHITE);
-    scr_puts(2, 12, "ALPHA-BETA + PVS", COLOR_LIGHTGREEN);
-    scr_puts(2, 13, "NULL MOVE, CHECK EXT", COLOR_LIGHTGREEN);
-    scr_puts(2, 14, "KILLER + HISTORY", COLOR_LIGHTGREEN);
-    scr_puts(2, 15, "QUIESCENCE, DEPTH 1-8", COLOR_LIGHTGREEN);
-    scr_puts(2, 16, "EASY MEDIUM HARD STRONG", COLOR_LIGHTGREEN);
+    scr_puts(2, 10, "ENGINE", COLOR_WHITE);
+    scr_puts(2, 11, "ALPHA-BETA + PVS", COLOR_LIGHTGREEN);
+    scr_puts(2, 12, "NULL MOVE, CHECK EXT", COLOR_LIGHTGREEN);
+    scr_puts(2, 13, "KILLER + HISTORY", COLOR_LIGHTGREEN);
+    scr_puts(2, 14, "QUIESCENCE, DEPTH 1-8", COLOR_LIGHTGREEN);
+    scr_puts(2, 15, "EASY MEDIUM HARD STRONG", COLOR_LIGHTGREEN);
 
-    scr_puts(12, 22, "PRESS ANY KEY", COLOR_WHITE);
+    scr_puts(13, 22, "PRESS ANY KEY", COLOR_WHITE);
     cgetc();
 }
 
@@ -999,8 +998,8 @@ static u16 move_from_squares(u8 from, u8 to)
 }
 
 /* input della mossa umana: tastiera (e2e4) oppure joystick (cursore).
-   '.'/RUN-STOP tornano al menu come 'q' (l'uscita dal programma, con il
-   video matrix spostato, appariva come un soft reset). */
+   Solo 'q' torna al menu (l'uscita dal programma, con il video matrix
+   spostato, appariva come un soft reset: rimossa). */
 static u16 get_human_move(void)
 {
     char kb[16];
@@ -1039,7 +1038,6 @@ static u16 get_human_move(void)
                 }
                 continue;
             }
-            if (c == 3 || c == '.') return MENU_REQ;
             if (klen < 5) {
                 scr_put((u8)(6 + klen), PROMPT_ROW, to_screen((char)c), COLOR_WHITE);
                 kb[klen++] = (char)c;
@@ -1275,7 +1273,7 @@ static void undo_pair(void)
     show_history();
 }
 
-/* 0 = torna al menu ('q', '.', RUN-STOP); il valore 1 non e' piu' usato */
+/* 0 = torna al menu con 'q' */
 static u8 game_loop(void)
 {
     u16 m;

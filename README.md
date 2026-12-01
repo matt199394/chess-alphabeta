@@ -61,9 +61,12 @@ The BSS is placed right after the code, so **every added function/variable
 pushes the BSS up**. After any change, check `build/c64.map`: the `BSS` segment
 must end below `$8400`.
 
-The charset stores the piece glyphs **inverted** (0 = piece pixel, 1 = square
-background). Pieces occupy characters 64–123: solid black pieces from 64,
-white outline pieces from 94. The text font (characters 0–63) comes from the
+The charset stores the piece glyphs "Don's Gambit" (extracted from
+`dongambit.png`, 24×24) **already decoded** (0 = piece pixel drawn in the
+global background `$D021`, 1 = square pixel colored by color RAM): 9
+characters per piece (full 3×3 hires cell). Black solid pieces start at
+character 64 (`$40`), white outline pieces at 118 (`$76`); the empty square
+is the solid block at `$E0`. The text font (characters 0–63) comes from the
 "1-writer" font in `src/font_writer.h`.
 
 ## Alpha-beta pruning

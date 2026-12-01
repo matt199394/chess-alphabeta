@@ -253,6 +253,7 @@ static u8 to_screen(char c)
         case ')': return 0x29;
         case '?': return 0x3F;
         case '=': return 0x1F;   /* '=' del pannello e delle SAN "e8=Q" */
+        case '\'': return 0x27;  /* apostrofo: "DON'S GAMBIT" nei credits */
         default:  return 0x20;
     }
 }
@@ -885,7 +886,25 @@ static void title_screen(void)
     sid_note(0x1920, 0x10, 8);
     sid_note(0x218A, 0x10, 14);
 
-    scr_puts(12, 21, "PRESS ANY KEY", COLOR_WHITE);
+    scr_puts(12, 22, "PRESS ANY KEY", COLOR_WHITE);
+    cgetc();
+}
+
+/* credits: testo a tutto schermo (la scacchiera e' vuota nel menu);
+   al ritorno il menu si ridisegna per intero */
+static void credits_screen(void)
+{
+    scr_clear();
+    scr_puts(16, 2, "CREDITS", COLOR_YELLOW);
+    scr_puts(2, 5, "IDEA", COLOR_WHITE);
+    scr_puts(2, 6, "M.ANGELINI", COLOR_LIGHTGREEN);
+    scr_puts(2, 9, "CODE", COLOR_WHITE);
+    scr_puts(2, 10, "GLM 5.3 FLASH", COLOR_LIGHTGREEN);
+    scr_puts(2, 11, "DEEPSEEK 4.1 FLASH", COLOR_LIGHTGREEN);
+    scr_puts(2, 12, "SONNET 5.5", COLOR_LIGHTGREEN);
+    scr_puts(2, 15, "GRAFICA", COLOR_WHITE);
+    scr_puts(2, 16, "DON'S GAMBIT CHESS", COLOR_LIGHTGREEN);
+    scr_puts(12, 22, "PRESS ANY KEY", COLOR_WHITE);
     cgetc();
 }
 
@@ -1069,8 +1088,8 @@ static void put_item(u8 y, u8 selected, const char *txt, u8 color)
 static const char *const lvName[4] = { "EASY", "MEDIUM", "HARD", "STRONG" };
 
 /* le voci gia' scelte sono in giallo, la voce sotto il cursore ha la
- * freccia; su/giu' ricircolano sui 7 elementi (4 livelli, 2 colori,
- * PLAY) */
+ * freccia; su/giu' ricircolano sugli 8 elementi (4 livelli, 2 colori,
+ * PLAY, CREDITS) */
 static void menu_draw(u8 cur)
 {
     u8 i;
@@ -1082,6 +1101,16 @@ static void menu_draw(u8 cur)
     put_item(12, (u8)(cur == 5), "BLACK",
              (u8)(human == BLACK ? COLOR_YELLOW : COLOR_WHITE));
     put_item(15, (u8)(cur == 6), "PLAY", COLOR_WHITE);
+    put_item(16, (u8)(cur == 7), "CREDITS", COLOR_WHITE);
+}
+
+/* intestazioni del pannello menu (menu_run e ritorno dai credits) */
+static void menu_headers(void)
+{
+    scr_puts(0, 2, "LEVEL", COLOR_WHITE);
+    scr_puts(0, 9, "COLOR", COLOR_WHITE);
+    scr_puts(0, 20, "JOY/CRSR FIRE", COLOR_WHITE);
+    scr_puts(0, 21, "Q:MENU", COLOR_WHITE);
 }
 
 static void menu_run(void)
@@ -1090,10 +1119,7 @@ static void menu_run(void)
     u8 e;
 
     menu_clear();
-    scr_puts(0, 2, "LEVEL", COLOR_WHITE);
-    scr_puts(0, 9, "COLOR", COLOR_WHITE);
-    scr_puts(0, 20, "JOY/CRSR FIRE", COLOR_WHITE);
-    scr_puts(0, 21, "Q:MENU", COLOR_WHITE);
+    menu_headers();
     menu_draw(cur);
     for (;;) {
         if (kbhit()) {
@@ -1110,12 +1136,22 @@ static void menu_run(void)
             if (cur < 4) level = cur;
             else if (cur == 4) human = WHITE;
             else if (cur == 5) human = BLACK;
+            else if (cur == 7) {
+                credits_screen();
+                /* i credits usano tutto lo schermo: ridisegna il menu */
+                emptyBoard = 1;
+                draw_board();
+                emptyBoard = 0;
+                menu_headers();
+                menu_draw(cur);
+                continue;
+            }
             else return;
             sfx_move(0);
             menu_draw(cur);
             continue;
         }
-        cur = (e & JB_UP) ? (u8)((cur + 6) % 7) : (u8)((cur + 1) % 7);
+        cur = (e & JB_UP) ? (u8)((cur + 7) % 8) : (u8)((cur + 1) % 8);
         menu_draw(cur);
     }
 }

@@ -299,6 +299,46 @@ void new_game(void)
     reset_history();
 }
 
+/* installa la posizione disegnata dall'editor (gia' in board[]) come
+ * partita: individua i re, concede l'arrocco solo se re e torri stanno
+ * sulle case di partenza. Ritorna 0 = ok, 1 = non ci sono esattamente
+ * i due re, 2 = il re del lato non di turno e' in presa (il trante lo
+ * catturerebbe subito: posizione illegale) */
+static u8 attacked(u8 sq, u8 by);   /* definita sotto */
+
+u8 setup_custom_pos(u8 stm)
+{
+    u8 sq, wk = 0xFF, bk = 0xFF, nwk = 0, nbk = 0;
+
+    for (sq = 0; sq < 128; sq++) {
+        if (sq & 0x88) continue;
+        if (board[sq] == MAKE_PIECE(KING, WHITE)) { wk = sq; nwk++; }
+        else if (board[sq] == MAKE_PIECE(KING, BLACK)) { bk = sq; nbk++; }
+    }
+    if (nwk != 1 || nbk != 1) return 1;
+
+    kingSq[WHITE] = wk;
+    kingSq[BLACK] = bk;
+    side = stm;
+    castle = 0;
+    if (board[4] == MAKE_PIECE(KING, WHITE)) {
+        if (board[7]   == MAKE_PIECE(ROOK, WHITE)) castle |= C_WK;
+        if (board[0]   == MAKE_PIECE(ROOK, WHITE)) castle |= C_WQ;
+    }
+    if (board[116] == MAKE_PIECE(KING, BLACK)) {
+        if (board[119] == MAKE_PIECE(ROOK, BLACK)) castle |= C_BK;
+        if (board[112] == MAKE_PIECE(ROOK, BLACK)) castle |= C_BQ;
+    }
+    epSq = -1;
+    halfmove = 0;
+    refresh_eval();
+    compute_key();
+    reset_history();
+
+    if (attacked(kingSq[stm ^ 1], stm)) return 2;
+    return 0;
+}
+
 void reset_history(void)
 {
     gamePly = 0;

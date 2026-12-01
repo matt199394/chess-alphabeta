@@ -11,7 +11,7 @@
 #include <time.h>
 
 #include "chess.h"
-#include "font_writer.h"
+#include "charset_img.h"
 
 static u8 flip;
 static u8 level;
@@ -19,6 +19,7 @@ static u8 aiVsAi;                 /* 1 = partita AI (bianco) contro AI (nero) */
 static u8 ai1Level = 2;           /* livello AI 1 (bianco) */
 static u8 ai2Level = 2;           /* livello AI 2 (nero) */
 static u8 humanSel = WHITE;       /* colore umano scelto nel menu (PLAY lo ripristina dopo una partita AI vs AI) */
+static u8 customMode;             /* 1 = partita da posizione custom (gia' in board[]) */
 static u8 h1, h2;                 /* ultima mossa (0xFF = nessuna) */
 static u8 lastMover;              /* colore di chi ha fatto l'ultima mossa */
 static u8 depth;
@@ -78,164 +79,7 @@ static u8  emptyBoard;           /* 1 = disegna la scacchiera senza pezzi (menu)
 #define PANEL_W    13             /* larghezza del pannello sinistro (colonne 0..12) */
 
 /* ================================================================== */
-/* glyph dei pezzi "Don's Gambit" (estratti da dongambit.png, 24x24):  */
-/* charset HIRES, 3x3 caratteri per casa = 9 glyph per pezzo.          */
-/* bit 0 = pezzo ($D021 nero), bit 1 = casa (color RAM). I neri sono   */
-/* riempimenti solidi esatti, i bianchi il contorno del pezzo (in hires*/
-/* il bianco pieno su casa colorata non e' rappresentabile).           */
-/* ordine: [colore][tipo][cella cr*3+cc][8 byte], byte gia' decodificati */
-/* ================================================================== */
-
-static const u8 glyph_hi[2][6][9][8] = {
-    /* neri (solidi) */ {
-        /* pawn */
-        {
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xC3, 0x81, 0x00, 0x00 },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0x00, 0x81, 0x00, 0x81, 0xC3, 0xC3, 0x81, 0x00 },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0xFE, 0xFC, 0xFC, 0xFF, 0xF8, 0xF8, 0xFF, 0xFF },
-            { 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF },
-            { 0x7F, 0x3F, 0x3F, 0xFF, 0x1F, 0x1F, 0xFF, 0xFF },
-        },
-        /* knight */
-        {
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0xFC, 0xF8 },
-            { 0xFF, 0xFF, 0xD7, 0x83, 0x00, 0x20, 0x00, 0x00 },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x3F, 0x1F },
-            { 0xF0, 0xE0, 0xE0, 0xF1, 0xFF, 0xFF, 0xFE, 0xFC },
-            { 0x00, 0x00, 0x00, 0x80, 0x80, 0x00, 0x00, 0x00 },
-            { 0x8F, 0x4F, 0x27, 0x27, 0x17, 0x13, 0x0B, 0x0B },
-            { 0xFC, 0xFE, 0xFE, 0xFF, 0xF8, 0xF8, 0xFF, 0xFF },
-            { 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF },
-            { 0x03, 0x07, 0x07, 0xFF, 0x07, 0x07, 0xFF, 0xFF },
-        },
-        /* bishop */
-        {
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0xE7, 0xC3, 0xE7, 0xC3, 0x81, 0x08 },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0xFF, 0xFE, 0xFE, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0x10, 0x20, 0x00, 0x00, 0x00, 0x81, 0x00, 0x81 },
-            { 0xFF, 0x7F, 0x7F, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0xFE, 0xFF, 0xF8, 0xF8, 0xFF, 0xFF },
-            { 0x81, 0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0x7F, 0xFF, 0x1F, 0x1F, 0xFF, 0xFF },
-        },
-        /* rook */
-        {
-            { 0xFF, 0xFF, 0xFF, 0xF8, 0xF8, 0xF8, 0xF8, 0xFC },
-            { 0xFF, 0xFF, 0xFF, 0xC3, 0xC3, 0x00, 0x00, 0x00 },
-            { 0xFF, 0xFF, 0xFF, 0x1F, 0x1F, 0x1F, 0x1F, 0x3F },
-            { 0xFF, 0xFE, 0xFE, 0xFE, 0xFE, 0xFE, 0xFE, 0xFE },
-            { 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
-            { 0xFF, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F },
-            { 0xFF, 0xFC, 0xF8, 0xFF, 0xF0, 0xF0, 0xFF, 0xFF },
-            { 0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF },
-            { 0xFF, 0x3F, 0x1F, 0xFF, 0x0F, 0x0F, 0xFF, 0xFF },
-        },
-        /* queen */
-        {
-            { 0xFF, 0xE7, 0xE7, 0xF6, 0xF2, 0xF2, 0xF8, 0xF8 },
-            { 0xFF, 0xE7, 0xE7, 0x66, 0x66, 0x24, 0x24, 0x00 },
-            { 0xFF, 0xE7, 0xE7, 0x6F, 0x4F, 0x4F, 0x1F, 0x1F },
-            { 0xF8, 0xFC, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFE },
-            { 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00 },
-            { 0x1F, 0x3F, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F },
-            { 0xFE, 0xFC, 0xF8, 0xFF, 0xF0, 0xF0, 0xFF, 0xFF },
-            { 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF },
-            { 0x7F, 0x3F, 0x1F, 0xFF, 0x0F, 0x0F, 0xFF, 0xFF },
-        },
-        /* king */
-        {
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xF0, 0xE0, 0xE0, 0xE0 },
-            { 0xE7, 0x81, 0xE7, 0xE7, 0xE7, 0x42, 0x00, 0x00 },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x07, 0x07, 0x07 },
-            { 0xE0, 0xF0, 0xF8, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF },
-            { 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00 },
-            { 0x07, 0x0F, 0x1F, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF },
-            { 0xFE, 0xFC, 0xF8, 0xFF, 0xF0, 0xF0, 0xFF, 0xFF },
-            { 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF },
-            { 0x7F, 0x3F, 0x1F, 0xFF, 0x0F, 0x0F, 0xFF, 0xFF },
-        },
-    },
-    /* bianchi (contorno) */ {
-        /* pawn */
-        {
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xC3, 0xBD, 0x7E, 0x7E },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0x7E, 0xBD, 0x7E, 0xBD, 0xDB, 0xDB, 0xBD, 0x7E },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0xFE, 0xFD, 0xFC, 0xFF, 0xF8, 0xF8, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF },
-            { 0x7F, 0xBF, 0x3F, 0xFF, 0x1F, 0x1F, 0xFF, 0xFF },
-        },
-        /* knight */
-        {
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0xFD, 0xFB },
-            { 0xFF, 0xFF, 0xD7, 0xAB, 0x5C, 0xAF, 0xDF, 0xFF },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0xBF, 0x5F },
-            { 0xF7, 0xEF, 0xEE, 0xF1, 0xFF, 0xFF, 0xFE, 0xFD },
-            { 0xFE, 0xFF, 0x7F, 0xBF, 0xBF, 0x7F, 0xFF, 0xFF },
-            { 0xAF, 0x4F, 0xA7, 0xA7, 0xD7, 0xD3, 0xEB, 0xEB },
-            { 0xFD, 0xFE, 0xFE, 0xFF, 0xF8, 0xF8, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF },
-            { 0xF3, 0xF7, 0x07, 0xFF, 0x07, 0x07, 0xFF, 0xFF },
-        },
-        /* bishop */
-        {
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0xE7, 0xDB, 0xE7, 0xDB, 0xB5, 0x6A },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0xFF, 0xFE, 0xFE, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0x56, 0xAF, 0xDF, 0xFF, 0x7E, 0xBD, 0x7E, 0xBD },
-            { 0xFF, 0x7F, 0x7F, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0xFE, 0xFF, 0xF8, 0xF8, 0xFF, 0xFF },
-            { 0xBD, 0x7E, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0x7F, 0xFF, 0x1F, 0x1F, 0xFF, 0xFF },
-        },
-        /* rook */
-        {
-            { 0xFF, 0xFF, 0xFF, 0xF8, 0xFA, 0xFB, 0xFB, 0xFC },
-            { 0xFF, 0xFF, 0xFF, 0xC3, 0xDB, 0x3C, 0xFF, 0x00 },
-            { 0xFF, 0xFF, 0xFF, 0x1F, 0x5F, 0xDF, 0xDF, 0x3F },
-            { 0xFF, 0xFE, 0xFE, 0xFE, 0xFE, 0xFE, 0xFE, 0xFE },
-            { 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 },
-            { 0xFF, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F },
-            { 0xFF, 0xFC, 0xF8, 0xFF, 0xF0, 0xF0, 0xFF, 0xFF },
-            { 0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF },
-            { 0xFF, 0x3F, 0x1F, 0xFF, 0x0F, 0x0F, 0xFF, 0xFF },
-        },
-        /* queen */
-        {
-            { 0xFF, 0xE7, 0xE7, 0xF6, 0xF2, 0xF2, 0xF9, 0xFB },
-            { 0xFF, 0xE7, 0xE7, 0x66, 0x66, 0xA5, 0xA5, 0xDB },
-            { 0xFF, 0xE7, 0xE7, 0x6F, 0x4F, 0x4F, 0x9F, 0xDF },
-            { 0xFB, 0xFC, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFE },
-            { 0xFF, 0x00, 0xFF, 0x00, 0x7E, 0x7E, 0x7E, 0xFF },
-            { 0xDF, 0x3F, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0x7F },
-            { 0xFE, 0xFD, 0xF8, 0xFF, 0xF0, 0xF0, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF },
-            { 0x7F, 0xBF, 0x1F, 0xFF, 0x0F, 0x0F, 0xFF, 0xFF },
-        },
-        /* king */
-        {
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0xF0, 0xEF, 0xEF, 0xEF },
-            { 0xE7, 0x99, 0xE7, 0xE7, 0xE7, 0x5A, 0xBD, 0xFF },
-            { 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0xF7, 0xF7, 0xF7 },
-            { 0xEF, 0xF7, 0xF8, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0x00, 0xFF, 0x00, 0x7E, 0x7E, 0x7E },
-            { 0xF7, 0xEF, 0x1F, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF },
-            { 0xFE, 0xFD, 0xF8, 0xFF, 0xF0, 0xF0, 0xFF, 0xFF },
-            { 0xFF, 0xFF, 0x00, 0xFF, 0x00, 0x00, 0xFF, 0xFF },
-            { 0x7F, 0xBF, 0x1F, 0xFF, 0x0F, 0x0F, 0xFF, 0xFF },
-        },
-    },
-};
+/* i glyph dei pezzi sono nell'immagine charset_img.h (segmento CHARDAT) */
 /* ------------------------------------------------------------------ */
 /* output testi (POKE diretto: conio scrive sempre a $0400)            */
 /* ------------------------------------------------------------------ */
@@ -374,65 +218,8 @@ static void scr_clear(void)
 /* cursore dei menu: freccia sul glyph '<' (0x3C, mai usato dai testi) */
 #define CURSOR_CHR 0x3C
 #define COL_KEY    COLOR_LIGHTGREEN
-static const unsigned char cursorArrow[8] = {
-    0x40, 0x60, 0x70, 0x78, 0x78, 0x70, 0x60, 0x40
-};
 
-/* '=' leggibile al posto del '+' grande del font (glyph 0x1F) */
-static const unsigned char equalsGlyph[8] = {
-    0x00, 0x00, 0x3C, 0x3C, 0x00, 0x3C, 0x3C, 0x00
-};
-
-/* ------------------------------------------------------------------ */
-/* charset custom                                                     */
-/* ------------------------------------------------------------------ */
-
-static void install_charset(void)
-{
-    u8 t, cell, i, c;
-    u16 j;
-
-    /* azzera tutto il charset tranne la finestra 1408-1663 ($8D80-$8E7F,
-       glyph 176-207: mai disegnati) riservata alla cronologia mosse */
-    for (j = 0; j < 2048; j++) {
-        if (j < 1408 || j >= 1664)
-            POKE((u16)(CHR_BASE + j), 0x00);
-    }
-
-    /* font "1-writer": solo i glyph 0x00-0x3F (testo: A-Z, cifre, punteggiatura) */
-    for (j = 0; j < 512; j++) {
-        POKE((u16)(CHR_BASE + j), font_writer[j]);
-    }
-
-    /* cursore dei menu: freccia al posto del glyph '<' (mai usato) */
-    for (i = 0; i < 8; i++) {
-        POKE((u16)(CHR_BASE + CURSOR_CHR * 8 + i), cursorArrow[i]);
-    }
-
-    /* '=' leggibile al posto del '+' grande del font (glyph 0x1F) */
-    for (i = 0; i < 8; i++) {
-        POKE((u16)(CHR_BASE + 0x1F * 8 + i), equalsGlyph[i]);
-    }
-
-    /* blocco solido al glyph 0xE0: case vuote (tutti i bit a 1 =
-       colore casa dal color RAM) */
-    for (j = 0; j < 8; j++) {
-        POKE((u16)(CHR_BASE + 0xE0 * 8 + j), 0xFF);
-    }
-
-    /* pezzi "Don's Gambit": glyph hires da 0x40 (neri solidi) e 0x76
-       (bianchi contorno), 9 caratteri per pezzo, byte gia' decodificati */
-    for (c = 0; c < 2; c++) {
-        for (t = 0; t < 6; t++) {
-            for (cell = 0; cell < 9; cell++) {
-                u16 a = (u16)(CHR_BASE + (64 + c * 54 + t * 9 + cell) * 8);
-                for (i = 0; i < 8; i++) {
-                    POKE((u16)(a + i), glyph_hi[c][t][cell][i]);
-                }
-            }
-        }
-    }
-}
+/* cursore e '=' sono nell'immagine charset_img.h (segmento CHARDAT) */
 
 /* ------------------------------------------------------------------ */
 /* timer: cronometri per giocatore                                     */
@@ -1137,8 +924,8 @@ static void put_item(u8 y, u8 selected, const char *txt, u8 color)
 static const char *const lvName[4] = { "EASY", "MEDIUM", "HARD", "STRONG" };
 
 /* le voci gia' scelte sono in giallo, la voce sotto il cursore ha la
- * freccia; su/giu' ricircolano sui 10 elementi (4 livelli, 2 colori,
- * PLAY, AI VS AI, CREDITS, HELP) */
+ * freccia; su/giu' ricircolano sugli 11 elementi (4 livelli, 2 colori,
+ * PLAY, AI VS AI, CUSTOM, CREDITS, HELP) */
 static void menu_draw(u8 cur)
 {
     u8 i;
@@ -1151,8 +938,9 @@ static void menu_draw(u8 cur)
              (u8)(human == BLACK ? COLOR_YELLOW : COLOR_WHITE));
     put_item(15, (u8)(cur == 6), "PLAY", COLOR_WHITE);
     put_item(16, (u8)(cur == 7), "AI VS AI", COLOR_WHITE);
-    put_item(17, (u8)(cur == 8), "CREDITS", COLOR_WHITE);
-    put_item(18, (u8)(cur == 9), "HELP", COLOR_WHITE);
+    put_item(17, (u8)(cur == 8), "CUSTOM", COLOR_WHITE);
+    put_item(18, (u8)(cur == 9), "CREDITS", COLOR_WHITE);
+    put_item(19, (u8)(cur == 10), "HELP", COLOR_WHITE);
 }
 
 /* intestazioni del pannello menu (menu_run e ritorno dai credits) */
@@ -1226,6 +1014,148 @@ static u8 ai_menu(void)
     }
 }
 
+/* sottomenu di avvio dalla posizione custom: 0 = indietro,
+ * 1 = human vs ai, 2 = ai vs ai */
+static u8 start_menu(void)
+{
+    u8 cur = 0;
+    u8 e;
+
+    scr_clear();
+    scr_puts(15, 2, "START GAME", COLOR_YELLOW);
+    for (;;) {
+        put_item(8, (u8)(cur == 0), "HUMAN VS AI", COLOR_WHITE);
+        put_item(10, (u8)(cur == 1), "AI VS AI", COLOR_WHITE);
+        put_item(12, (u8)(cur == 2), "BACK", COLOR_WHITE);
+        if (kbhit()) {
+            int c = cgetc();
+            if (c == 'q' || c == 'Q') return 0;
+            if (c == 0x11) e = JB_DOWN;
+            else if (c == 0x91) e = JB_UP;
+            else if (c == 13 || c == 10 || c == ' ') e = JB_FIRE;
+            else continue;
+        } else {
+            e = joy_poll();
+            if (!e) continue;
+        }
+        if (e & JB_FIRE) {
+            sfx_move(0);
+            return (u8)(cur == 2 ? 0 : cur + 1);
+        }
+        cur = (e & JB_UP) ? (u8)((cur + 2) % 3) : (u8)((cur + 1) % 3);
+        sfx_menu();
+    }
+}
+
+/* editor di posizione: scacchiera vuota, il cursore (ciano) si muove con
+ * joystick/CRSR, FIRE scorre il pezzo sulla casa. Ritorna 0 = annullato,
+ * 1 = human vs ai, 2 = ai vs ai (posizione gia' installata in board[]). */
+static const u8 custCycle[13] = {
+    0,
+    MAKE_PIECE(PAWN, WHITE), MAKE_PIECE(KNIGHT, WHITE),
+    MAKE_PIECE(BISHOP, WHITE), MAKE_PIECE(ROOK, WHITE),
+    MAKE_PIECE(QUEEN, WHITE), MAKE_PIECE(KING, WHITE),
+    MAKE_PIECE(PAWN, BLACK), MAKE_PIECE(KNIGHT, BLACK),
+    MAKE_PIECE(BISHOP, BLACK), MAKE_PIECE(ROOK, BLACK),
+    MAKE_PIECE(QUEEN, BLACK), MAKE_PIECE(KING, BLACK)
+};
+
+/* schermo dell'editor: scacchiera (con il cursore ciano) + pannello istruzioni */
+static void custom_draw(u8 stm)
+{
+    draw_board();
+    scr_puts(0, 2, "CUSTOM", COLOR_YELLOW);
+    scr_puts(0, 4, "JOY/CRSR:MOVE", COLOR_WHITE);
+    scr_puts(0, 5, "FIRE: PIECE", COLOR_WHITE);
+    scr_puts(0, 6, "C: CLEAR", COLOR_WHITE);
+    scr_puts(0, 7, stm ? "T: TURN BLACK" : "T: TURN WHITE", COLOR_WHITE);
+    scr_puts(0, 8, "S: START", COLOR_WHITE);
+    scr_puts(0, 9, "Q: BACK", COLOR_WHITE);
+}
+
+static u8 custom_menu(void)
+{
+    u8 cur = 0x14;                /* e2 */
+    u8 stm = WHITE;
+    u8 e;
+
+    memset(board, 0, sizeof(board));
+    h1 = h2 = joyFrom = 0xFF;
+    flip = 0;
+    emptyBoard = 0;
+    joyCursor = cur;
+    custom_draw(stm);
+
+    for (;;) {
+        if (kbhit()) {
+            int c = cgetc();
+            if (c == 'q' || c == 'Q') { joyCursor = 0xFF; return 0; }
+            if (c == 'c' || c == 'C') e = 0x40;
+            else if (c == 't' || c == 'T') e = 0x80;
+            else if (c == 's' || c == 'S') e = 0x20;
+            else if (c == 0x11) e = JB_DOWN;
+            else if (c == 0x91) e = JB_UP;
+            else if (c == 0x1d) e = JB_RIGHT;
+            else if (c == 0x9d) e = JB_LEFT;
+            else if (c == 13 || c == 10 || c == ' ') e = JB_FIRE;
+            else continue;
+        } else {
+            e = joy_poll();
+            if (!e) continue;
+        }
+        if (e == 0x40) {
+            sfx_move(0);
+            memset(board, 0, sizeof(board));
+            custom_draw(stm);
+            continue;
+        }
+        if (e == 0x80) {
+            sfx_menu();
+            stm ^= 1;
+            scr_puts(0, 7, stm ? "T: TURN BLACK" : "T: TURN WHITE", COLOR_WHITE);
+            continue;
+        }
+        if (e == 0x20) {
+            u8 sm, err;
+            sfx_move(0);
+            sm = start_menu();
+            custom_draw(stm);           /* start_menu pulisce lo schermo */
+            if (!sm) continue;
+            err = setup_custom_pos(stm);
+            if (err) {
+                sfx_error();
+                scr_puts(0, 23, err == 1 ? "NEED 2 KINGS"
+                                         : "KING IN CHECK", COLOR_LIGHTRED);
+                continue;
+            }
+            joyCursor = 0xFF;
+            return sm;
+        }
+        if (e & JB_FIRE) {
+            u8 i, nxt;
+            for (i = 0; i < 13 && custCycle[i] != board[cur]; i++) ;
+            nxt = (u8)((i + 1) % 13);
+            board[cur] = custCycle[nxt];
+            sfx_menu();
+            draw_square(cur);
+            continue;
+        }
+        {
+            u8 old = cur;
+            if ((e & JB_UP)    && (cur >> 4) < 7) cur = (u8)(cur + 0x10);
+            if ((e & JB_DOWN)  && (cur >> 4) > 0) cur = (u8)(cur - 0x10);
+            if ((e & JB_LEFT)  && (cur & 7) > 0)  cur = (u8)(cur - 1);
+            if ((e & JB_RIGHT) && (cur & 7) < 7)  cur = (u8)(cur + 1);
+            if (cur != old) {
+                joyCursor = cur;
+                sfx_menu();
+                draw_square(old);
+                draw_square(cur);
+            }
+        }
+    }
+}
+
 static void menu_run(void)
 {
     u8 cur = level;
@@ -1265,6 +1195,22 @@ static void menu_run(void)
                 return;
             }
             else if (cur == 8) {
+                u8 cm;
+                sfx_move(0);
+                cm = custom_menu();
+                if (!cm) {
+                    menu_redraw(cur);
+                    continue;
+                }
+                customMode = 1;
+                aiVsAi = (u8)(cm == 2);
+                if (aiVsAi)
+                    human = 0xFF;    /* nessun lato umano */
+                else
+                    human = humanSel;
+                return;
+            }
+            else if (cur == 9) {
                 sfx_move(0);
                 credits_screen();
                 menu_redraw(cur);
@@ -1280,7 +1226,7 @@ static void menu_run(void)
             menu_draw(cur);
             continue;
         }
-        cur = (e & JB_UP) ? (u8)((cur + 9) % 10) : (u8)((cur + 1) % 10);
+        cur = (e & JB_UP) ? (u8)((cur + 10) % 11) : (u8)((cur + 1) % 11);
         sfx_menu();
         menu_draw(cur);
     }
@@ -1426,7 +1372,6 @@ int main(void)
     POKE(0xD020, COLOR_BLACK);               /* bordo */
     POKE(0xD021, COLOR_BLACK);               /* sfondo */
 
-    install_charset();
     POKE(0xDD00, (u8)((PEEK(0xDD00) & 0xFC) | 0x01));  /* banca VIC 2 */
     POKE(0xD018, 0xF2);                      /* schermo $BC00, charset $8800 */
 
@@ -1456,7 +1401,9 @@ int main(void)
         else
             set_level(level);
 
-        new_game();
+        if (!customMode)
+            new_game();              /* custom: setup_custom_pos() ha gia' installato tutto */
+        customMode = 0;
         histN = 0;
         histBase = 0;
         histLen = 0;

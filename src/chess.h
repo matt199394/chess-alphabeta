@@ -111,6 +111,7 @@ extern u8  thinkDepth;    /* ultima profondita' completata da think() */
 
 void init_engine(void);      /* da chiamare una volta: tabelle zobrist/PST */
 void new_game(void);
+u8  setup_custom_pos(u8 stm);   /* installa la posizione in board[]: 0 ok, 1 re mancante/duplicato, 2 re in presa */
 void reset_history(void);
 void compute_key(void);
 void refresh_eval(void);

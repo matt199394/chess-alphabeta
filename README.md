@@ -12,6 +12,12 @@ build.
 - Cursor menu (joystick or CRSR keys, FIRE/RETURN/SPACE to confirm) to choose
   level and color, plus a full-screen **AI VS AI** submenu that picks the
   strength of each engine separately (AI 1 = white, AI 2 = black).
+- **CUSTOM** position editor: an empty board where the cursor (joystick or
+  CRSR keys) places any piece on any square with FIRE (empty → white pieces →
+  black pieces), `C` clears the board, `T` picks the side to move, `S` starts
+  the game as human vs. AI or AI vs. AI. The position is validated: exactly
+  one king per side, and the side not to move must not be in check. Castling
+  is allowed only when king and rooks stand on their home squares.
 - Per-player chess clocks (CIA1 jiffy clock via cc65 `clock()`, 50 Hz PAL /
   60 Hz NTSC), shown in the side panel and updated live while you think.
 - Move list in international algebraic notation (SAN), with disambiguation,
@@ -40,9 +46,10 @@ make clean
 The build links with the custom config `c64-chess.cfg` (derived from the
 default `c64.cfg`): it adds an `XRAM` memory region at `$9000-$BBFF` holding
 the `XSEG` segment with the search buffers (`moveBuf`/`scoreBuf`) and the
-history table (`histTab`).
-Those buffers are zeroed explicitly in `init_engine()`, because the cc65
-startup only clears the standard `BSS` segment.
+history table (`histTab`), and a `CHARMEM` region at `$8800-$8FFF` holding the
+`CHARDAT` segment: the complete charset image (`src/charset_img.h`) is loaded
+directly from the PRG file, so nothing is copied at runtime. `MAIN` uses
+`fill = yes` to keep the PRG a linear image up to `$8800`.
 
 Run in VICE:
 
@@ -62,10 +69,10 @@ The game runs with the VIC-II in **bank 2** (`$8000-$BFFF`), selected by
 
 | Region | Address | Size | Notes |
 |---|---|---|---|
-| Program (code + RODATA + DATA) | `$0801` – `$8447` | ~31.5 KB | BASIC stub, code, const tables (glyphs, font) |
-| BSS (static variables) | `$8464` – `$84FF` | ~156 B | engine + UI state |
+| Program (code + RODATA + DATA) | `$0801` – `$846C` | ~31.6 KB | BASIC stub, code, const tables |
+| BSS (static variables) | `$8489` – `$8525` | ~157 B | engine + UI state |
 | XSEG (engine arrays + history) | `$9000` – `$BAC9` | ~10.7 KB | `moveBuf`/`scoreBuf`, `undos`, zobrist tables, `keyHist`, `gameHist`, `histTab`, `board`, pin/killer tables; cleared/initialized in `init_engine()` |
-| Charset (custom) | `$8800` – `$8FFF` | 2048 B | text font + piece glyphs; the tail window `$8D80-$8E7F` stores the SAN history |
+| Charset (custom) | `$8800` – `$8FFF` | 2048 B | loaded from the PRG (`CHARDAT` segment); the tail window `$8D80-$8E7F` stores the SAN history |
 | Screen (video matrix) | `$BC00` – `$BFFF` | 1000 B | 40×25, `$D018` = `$F2` |
 | Color RAM | `$D800` – `$DBE7` | 1000 B | fixed hardware location |
 | Software stack | `$C000` – `$CFFF` | 4096 B | `__HIMEM__` = `$D000`, `__STACKSIZE__` = `$1000` |
@@ -91,13 +98,15 @@ after the code, so **every added function/variable pushes the BSS up**. After
 any change, check `build/c64.map`: the `BSS` segment must end below `$8800`
 and `XSEG` below `$BBFF` (the screen at `$BC00` starts right after).
 
-The charset stores the piece glyphs "Don's Gambit" (extracted from
+The charset image (`src/charset_img.h`, 2048 bytes) contains the "1-writer"
+text font (characters 0–63), the piece glyphs "Don's Gambit" (extracted from
 `dongambit.png`, 24×24) **already decoded** (0 = piece pixel drawn in the
-global background `$D021`, 1 = square pixel colored by color RAM): 9
-characters per piece (full 3×3 hires cell). Black solid pieces start at
-character 64 (`$40`), white outline pieces at 118 (`$76`); the empty square
-is the solid block at `$E0`. The text font (characters 0–63) comes from the
-"1-writer" font in `src/font_writer.h`.
+global background `$D021`, 1 = square pixel colored by color RAM), the menu
+cursor arrow and the empty-square block at `$E0`: black solid pieces start at
+character 64 (`$40`), white outline pieces at 118 (`$76`). The image is placed
+at `$8800` by the linker (`CHARDAT` segment), so the loader writes it
+straight into VIC bank 2; `src/font_writer.h` and the glyph tables remain in
+the repository as the source data the image was generated from.
 
 ## Alpha-beta pruning
 

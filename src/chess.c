@@ -54,7 +54,11 @@ typedef struct {
     u16 key;
 } Undo;
 
+/* undos in XSEG: su C64 l'accesso e' identico (tutta RAM) ma alleggerisce
+   il BSS sotto lo schermo; init_engine() la azzera */
+#pragma bss-name(push, "XSEG")
 static Undo undos[MAXSEARCH];
+#pragma bss-name(pop)
 
 /* materiale + tabelle posizionali, mantenuto in modo incrementale
    (dal punto di vista del bianco). Azzera il costo della evaluate(). */
@@ -86,10 +90,14 @@ static u8  histTab[15][64];
 #define PSTIDX(c, sq) \
     ((u8)((c) == BLACK ? sq64[sq] : (u8)(sq64[sq] ^ 0x38)))
 
-/* stato del re calcolato una volta per nodo */
+/* stato del re calcolato una volta per nodo. pinKind/pinStamp stanno in
+   XSEG (256 byte) per tenere il BSS sotto lo schermo a $8400; XSEG non
+   viene azzerato dal crt0: init_engine() li mette a zero */
+#pragma bss-name(push, "XSEG")
 static u8 pinKind[128];       /* 0 = libero, 1 = colonna, 2 = traversa,
                                  3 = diagonale \\, 4 = diagonale / */
 static u8 pinStamp[128];      /* token del nodo che ha scritto pinKind */
+#pragma bss-name(pop)
 static u8 pinToken;           /* token del nodo corrente */
 static u8 inCheckFlag;
 
@@ -242,6 +250,9 @@ void init_engine(void)
     memset(scoreBuf, 0, sizeof(scoreBuf));
     memset(keyHist, 0, sizeof(keyHist));
     memset(histTab, 0, sizeof(histTab));
+    memset(pinKind, 0, sizeof(pinKind));
+    memset(pinStamp, 0, sizeof(pinStamp));
+    memset(undos, 0, sizeof(undos));
 }
 
 void new_game(void)
@@ -886,10 +897,14 @@ u8 legal_moves(u16 *list)
     return k;
 }
 
+#pragma bss-name(push, "XSEG")
+static u16 hlBuf[MAXMOVES];
+static u16 pmList[MAXMOVES];
+#pragma bss-name(pop)
+
 u8 has_legal_moves(void)
 {
-    static u16 buf[MAXMOVES];
-    return (u8)(legal_moves(buf) != 0);
+    return (u8)(legal_moves(hlBuf) != 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -974,7 +989,10 @@ u8 quiesceMax = 4;      /* profondita' massima della quiescenza */
 u8 thinkSeconds = 0;    /* 0 = nessun limite di tempo */
 u8 thinkDepth;          /* ultima profondita' completata */
 
+/* killer in XSEG (vedi undos); think() la azzera a ogni ricerca */
+#pragma bss-name(push, "XSEG")
 static u16 killer[MAXPLY][2];   /* mosse che hanno causato un taglio */
+#pragma bss-name(pop)
 
 static u32 nodeLimit;
 static u32 deadlineTicks;
@@ -1331,10 +1349,11 @@ static char lowerc(char ch)
 
 u16 parse_move(const char *s)
 {
-    static u16 list[MAXMOVES];
     char f1, r1, f2, r2;
     u8 from, to, promo = PROMO_Q;
     u8 n, i;
+
+    /* pmList in XSEG: un buffer MAXMOVES nel BSS sballerebbe lo schermo */
 
     while (*s == ' ' || *s == '\t') s++;
     f1 = lowerc(*s);
@@ -1361,13 +1380,13 @@ u16 parse_move(const char *s)
     from = (u8)(((r1 - '1') << 4) | (f1 - 'a'));
     to   = (u8)(((r2 - '1') << 4) | (f2 - 'a'));
 
-    n = legal_moves(list);
+    n = legal_moves(pmList);
     for (i = 0; i < n; i++) {
-        if (M_FROM(list[i]) != from || M_TO(list[i]) != to) continue;
-        if (is_promo(list[i])) {
-            if (M_PROMO(list[i]) == promo) return list[i];
+        if (M_FROM(pmList[i]) != from || M_TO(pmList[i]) != to) continue;
+        if (is_promo(pmList[i])) {
+            if (M_PROMO(pmList[i]) == promo) return pmList[i];
         } else {
-            return list[i];
+            return pmList[i];
         }
     }
     return MOVE_NONE;

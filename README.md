@@ -61,9 +61,9 @@ The game runs with the VIC-II in **bank 2** (`$8000-$BFFF`), selected by
 
 | Region | Address | Size | Notes |
 |---|---|---|---|
-| Program (code + RODATA + DATA) | `$0801` – `~$797D` | ~28.5 KB | BASIC stub, code, const tables (glyphs, font) |
-| BSS (static variables) | `~$799A` – `~$7E6C` | ~1.2 KB | engine + UI state |
-| XSEG (engine arrays + history) | `$9000` – `~$B791` | ~9.9 KB | `moveBuf`/`scoreBuf`, zobrist tables, `keyHist`, `gameHist`, `histTab`; cleared/initialized in `init_engine()` |
+| Program (code + RODATA + DATA) | `$0801` – `~$8101` | ~30 KB | BASIC stub, code, const tables (glyphs, font) |
+| BSS (static variables) | `~$811E` – `~$8238` | ~283 B | engine + UI state |
+| XSEG (engine arrays + history) | `$9000` – `~$BB49` | ~10.9 KB | `moveBuf`/`scoreBuf`, `undos`, zobrist tables, `keyHist`, `gameHist`, `histTab`, pin/killer tables; cleared/initialized in `init_engine()` |
 | Screen (video matrix) | `$8400` – `$87E7` | 1000 B | 40×25, `$D018` = `$13` |
 | Charset (custom) | `$8800` – `$8FFF` | 2048 B | text font + piece glyphs; the tail window `$8D80-$8E7F` stores the SAN history |
 | Color RAM | `$D800` – `$DBE7` | 1000 B | fixed hardware location |

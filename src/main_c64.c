@@ -926,7 +926,7 @@ static void help_screen(void)
     scr_puts(2, 6, "JOYSTICK+FR : SELECT", COLOR_LIGHTGREEN);
     scr_puts(2, 7, "U           : UNDO", COLOR_LIGHTGREEN);
     scr_puts(2, 8, "Q           : MENU", COLOR_LIGHTGREEN);
-    scr_puts(2, 9, ". OR STOP   : QUIT", COLOR_LIGHTGREEN);
+    scr_puts(2, 9, ". OR STOP   : MENU", COLOR_LIGHTGREEN);
 
     scr_puts(2, 11, "ENGINE", COLOR_WHITE);
     scr_puts(2, 12, "ALPHA-BETA + PVS", COLOR_LIGHTGREEN);
@@ -999,7 +999,8 @@ static u16 move_from_squares(u8 from, u8 to)
 }
 
 /* input della mossa umana: tastiera (e2e4) oppure joystick (cursore).
-   Ritorna la mossa legale scelta, oppure MOVE_NONE per uscire ('.'/STOP). */
+   '.'/RUN-STOP tornano al menu come 'q' (l'uscita dal programma, con il
+   video matrix spostato, appariva come un soft reset). */
 static u16 get_human_move(void)
 {
     char kb[16];
@@ -1038,7 +1039,7 @@ static u16 get_human_move(void)
                 }
                 continue;
             }
-            if (c == 3 || c == '.') return MOVE_NONE;
+            if (c == 3 || c == '.') return MENU_REQ;
             if (klen < 5) {
                 scr_put((u8)(6 + klen), PROMPT_ROW, to_screen((char)c), COLOR_WHITE);
                 kb[klen++] = (char)c;
@@ -1179,16 +1180,21 @@ static void menu_run(void)
             else if (cur == 4) human = WHITE;
             else if (cur == 5) human = BLACK;
             else if (cur == 7) {
+                sfx_move(0);
                 credits_screen();
                 menu_redraw(cur);
                 continue;
             }
             else if (cur == 8) {
+                sfx_move(0);
                 help_screen();
                 menu_redraw(cur);
                 continue;
             }
-            else return;
+            else {
+                sfx_move(0);
+                return;
+            }
             sfx_move(0);
             menu_draw(cur);
             continue;
@@ -1269,7 +1275,7 @@ static void undo_pair(void)
     show_history();
 }
 
-/* 1 = esci dal programma (RUN-STOP / '.'), 0 = torna al menu ('q') */
+/* 0 = torna al menu ('q', '.', RUN-STOP); il valore 1 non e' piu' usato */
 static u8 game_loop(void)
 {
     u16 m;
@@ -1302,7 +1308,6 @@ static u8 game_loop(void)
             m = get_human_move();
             if (m == MENU_REQ) return 0;
             if (m == UNDO_REQ) { undo_pair(); continue; }
-            if (m == MOVE_NONE) return 1;
             apply_move(m);
         } else {
             scr_puts(0, PROMPT_ROW, "thinking...", COLOR_WHITE);

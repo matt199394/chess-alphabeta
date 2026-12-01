@@ -11,8 +11,8 @@ build.
 - Human vs. computer, 4 difficulty levels (time-limited).
 - Cursor menu (joystick or CRSR keys, FIRE/RETURN/SPACE to confirm) to choose
   level and color.
-- Per-player chess clocks on the CIA 1/2 TOD registers (50 Hz BCD), shown in
-  the side panel.
+- Per-player chess clocks (CIA1 jiffy clock via cc65 `clock()`, 50 Hz PAL /
+  60 Hz NTSC), shown in the side panel and updated live while you think.
 - Move list in international algebraic notation (SAN), with disambiguation,
   `O-O`/`O-O-O`, `=Q`, `+`/`#`.
 - Undo of the last move pair with `u`; back to the menu with `q`.

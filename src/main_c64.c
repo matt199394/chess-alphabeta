@@ -27,8 +27,18 @@ static u32 aiTicks;
 /* cronologia per l'elenco e l'undo: ultime HIST_MAX semimosse, coppie
  * allineate (lo scarto avviene a due a due) */
 #define HIST_MAX 22
+#define HIST_LEN 512               /* semimosse conservate per l'undo */
 static u16 histBase;              /* semimosse scartate dall'inizio partita */
 static u8  histN;
+static u16 histLen;               /* semimosse totali della partita */
+
+/* storia completa della partita, in XSEG (RAM a $9000-$BFFF, vedi
+ * c64-chess.cfg): la finestra del display tiene solo le ultime HIST_MAX
+ * semimosse, ma l'undo deve poter rigiocare da posizione iniziale anche
+ * a partita lunga */
+#pragma bss-name(push, "XSEG")
+static u16 gameHist[HIST_LEN];
+#pragma bss-name(pop)
 
 /* richieste speciali di get_human_move (non sono mosse legali: > 13 bit) */
 #define UNDO_REQ ((u16)0xFFFE)
@@ -413,93 +423,60 @@ static void install_charset(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* timer: TOD delle due CIA                                            */
+/* timer: cronometri per giocatore                                     */
 /* ------------------------------------------------------------------ */
 
-/* CIA1 TOD ($DC08-$DC0B) = cronometro dell'umano, CIA2 TOD ($DD08-$DD0B)
- * = cronometro del computer. Il TOD gira a 50 Hz (PAL) e conta in BCD:
- * decimi, secondi, minuti, ore (formato 12 ore). Semantica di scrittura
- * (datasheet 6526 e VICE): con CRB bit 7 = 0 scrivere le ORE ferma il
- * conteggio e scrivere i DECIMI lo fa ripartire: quindi all'apertura di
- * un segmento si scrivono ore/minuti/secondi e per ULTIMI i decimi.
- * Lettura: le ore per prime (congelano i contatori), i decimi per ultimi
- * (li sbloccano). Il tempo trascorso e' la differenza (mod 12 ore) tra la
- * lettura attuale e quella fatta all'apertura del segmento: cosi' non conta
- * come ambiguita' del formato 12 ore (l'ora 0 puo' leggersi 0, 1 o 12). */
-#define CIA1_TOD 0xDC08
-#define CIA2_TOD 0xDD08
-#define TOD_HALF 43200UL                /* 12 ore in secondi */
-
+/* Cronometri basati sui jiffy del CIA1 (clock() di cc65: l'IRQ di CIA1
+ * Timer A conta a 50 Hz PAL / 60 Hz NTSC). I registri TOD restano cosi'
+ * fuori dal gioco: la loro semantica di avvio/stop e' delicata (scrivere
+ * le ORE ferma il conteggio, solo i DECIMI lo ripristinano) e il formato
+ * 12 ore rende ambigua la lettura dell'ora 0. Il flag KERNAL a $02A6
+ * distingue PAL da NTSC. Il tempo di ciascun giocatore e' la somma dei
+ * segmenti chiusi + il segmento corrente. */
 #define SEG_PLAYER 0
 #define SEG_AI     1
 
 static u32 plSec, aiSec;
+static u32 segT0;                    /* clock() all'apertura del segmento */
+static u32 lastShown;                /* ultimo secondo mostrato (refresh live) */
 static u8  segWho;
-static u32 seg0[2];                  /* lettura TOD all'apertura del segmento */
+static u8  jHz;                      /* jiffy al secondo (50 PAL, 60 NTSC) */
 
-static u8 bcd2bin(u8 v)
+static u32 seg_secs(u32 now)
 {
-    return (u8)((v >> 4) * 10 + (v & 0x0F));
-}
-
-static u32 tod_secs(u16 base)
-{
-    u8 h = PEEK((u16)(base + 3));    /* ore: congela i contatori */
-    u8 m = PEEK((u16)(base + 2));
-    u8 s = PEEK((u16)(base + 1));
-
-    (void)PEEK(base);                /* decimi: sblocca i contatori */
-    return (u32)(bcd2bin((u8)(h & 0x3F)) % 12) * 3600UL
-         + (u32)bcd2bin(m) * 60UL + (u32)bcd2bin(s);
-}
-
-/* secondi trascorsi nel segmento aperto su base dall'apertura t0 */
-static u32 tod_delta(u16 base, u32 t0)
-{
-    u32 c = tod_secs(base);
-    return (c + TOD_HALF - t0) % TOD_HALF;
-}
-
-static void tod_start(u16 base)
-{
-    u16 crb = (u16)(base + 7);
-    POKE(crb, (u8)(PEEK(crb) & 0x7F));  /* bit 7 = 0: scrivere = impostare */
-    POKE((u16)(base + 3), 0);           /* ore: ferma il conteggio */
-    POKE((u16)(base + 2), 0);           /* minuti */
-    POKE((u16)(base + 1), 0);           /* secondi */
-    POKE(base, 0);                      /* decimi: fa ripartire il conteggio */
+    return (now - segT0) / jHz;
 }
 
 static u32 player_secs(void)
 {
-    return plSec + (segWho == SEG_PLAYER ? tod_delta(CIA1_TOD, seg0[SEG_PLAYER]) : 0UL);
+    return plSec + (segWho == SEG_PLAYER ? seg_secs((u32)clock()) : 0UL);
 }
 
 static u32 ai_secs(void)
 {
-    return aiSec + (segWho == SEG_AI ? tod_delta(CIA2_TOD, seg0[SEG_AI]) : 0UL);
+    return aiSec + (segWho == SEG_AI ? seg_secs((u32)clock()) : 0UL);
 }
 
 /* chiude il segmento corrente (se diverso) e apre quello di who */
 static void seg_open(u8 who)
 {
+    u32 now = (u32)clock();
+
     if (segWho == who) return;
-    if (segWho == SEG_PLAYER) plSec += tod_delta(CIA1_TOD, seg0[SEG_PLAYER]);
-    else                      aiSec += tod_delta(CIA2_TOD, seg0[SEG_AI]);
+    if (segWho == SEG_PLAYER) plSec += seg_secs(now);
+    else                      aiSec += seg_secs(now);
     segWho = who;
-    tod_start(who == SEG_PLAYER ? CIA1_TOD : CIA2_TOD);
-    seg0[who] = tod_secs(who == SEG_PLAYER ? CIA1_TOD : CIA2_TOD);
+    segT0 = now;
 }
 
 /* azzera entrambi i cronometri (nuova partita) */
 static void timers_reset(void)
 {
+    jHz = PEEK(0x02A6) ? 50 : 60;    /* flag PAL/NTSC del KERNAL */
     plSec = aiSec = 0;
     segWho = SEG_PLAYER;
-    tod_start(CIA1_TOD);
-    tod_start(CIA2_TOD);
-    seg0[SEG_PLAYER] = tod_secs(CIA1_TOD);
-    seg0[SEG_AI] = tod_secs(CIA2_TOD);
+    segT0 = (u32)clock();
+    lastShown = 0xFFFFFFFFUL;
 }
 
 /* m:ss da secondi */
@@ -517,6 +494,18 @@ static void scr_time(u8 x, u8 y, u32 s, u8 color)
     b[i] = 0;
     scr_blank(x, y, 6, COLOR_BLACK);
     scr_puts(x, y, b, color);
+}
+
+/* ridisegna i cronometri solo quando cambia il secondo (chiamata nel
+ * ciclo di attesa della mossa: i tempi corrono anche mentre si pensa) */
+static void tick_clocks(void)
+{
+    u32 p = player_secs();
+
+    if (p == lastShown) return;
+    lastShown = p;
+    scr_time(4, TIME_YOU_ROW, p, COLOR_WHITE);
+    scr_time(4, TIME_AI_ROW, ai_secs(), COLOR_WHITE);
 }
 
 /* ------------------------------------------------------------------ */
@@ -688,7 +677,8 @@ static u8 *hist_san_ptr(u8 i)
     return (u8 *)(u16)(0x8D80 + HIST_MAX * 2 + i * 9);
 }
 
-static void hist_push(u16 m, const char *san)
+/* inserisce nella finestra di display (ultime HIST_MAX semimosse) */
+static void win_push(u16 m, const char *san)
 {
     u8 i;
     if (histN == HIST_MAX) {
@@ -703,6 +693,14 @@ static void hist_push(u16 m, const char *san)
     /* 9 byte: SAN (max 8 caratteri) + NUL */
     memcpy(hist_san_ptr(histN), san, 9);
     histN++;
+}
+
+/* storico completo (per l'undo): oltre HIST_LEN semimosse l'undo copre
+ * solo le ultime HIST_LEN (partite oltre 256 mosse: caso teorico) */
+static void hist_push(u16 m, const char *san)
+{
+    if (histLen < HIST_LEN) gameHist[histLen++] = m;
+    win_push(m, san);
 }
 
 /* elenco mosse: coppie SAN "12.Nf3 Nc6", colonna bianco a sinistra e
@@ -759,9 +757,22 @@ static void apply_move(u16 m)
     u8 oh2 = h2;
     u8 capture = (u8)(board[to] ||
                  (t == PAWN && (u8)(to & 7) != (u8)(from & 7) && !board[to]));
+    u8 rookFrom = 0xFF, rookTo = 0xFF, epCapSq = 0xFF;
     char san[10];              /* SAN max 8 caratteri + '+' + NUL */
-    u8 complex = (t == KING && ((u8)(to-from) == 2 || (u8)(from-to) == 2)) ||
-                 (t == PAWN && !board[to] && (u8)(to & 7) != (u8)(from & 7));
+
+    /* arrocco: case della torre; presa al passo: casa del pedone catturato
+       (calcolate PRIMA di commit_move, che cambia board[]) */
+    if (t == KING && ((u8)(to - from) == 2 || (u8)(from - to) == 2)) {
+        if ((to & 7) == 6) {
+            rookFrom = (u8)((to & 0x78) | 7);
+            rookTo   = (u8)((to & 0x78) | 5);
+        } else {
+            rookFrom = (u8)(to & 0x78);
+            rookTo   = (u8)((to & 0x78) | 3);
+        }
+    } else if (t == PAWN && !board[to] && (u8)(to & 7) != (u8)(from & 7)) {
+        epCapSq = (u8)(to + (PC(board[from]) == WHITE ? -16 : 16));
+    }
 
     san_of(m, san);
     commit_move(m);
@@ -778,13 +789,16 @@ static void apply_move(u16 m)
     joyCursor = 0xFF;
     sfx_move(capture);         /* "tock" di mossa, come chessui */
 
-    if (complex) {
-        draw_board();
-        return;
-    }
+    /* ridisegno incrementale: niente draw_board() neppure per arrocco e
+       presa al passo, basta ridisegnare le case toccate */
     if (oh2 != 0xFF) draw_square(oh2);
     draw_square(from);
     draw_square(to);
+    if (rookFrom != 0xFF) {
+        draw_square(rookFrom);
+        draw_square(rookTo);
+    }
+    if (epCapSq != 0xFF) draw_square(epCapSq);
 }
 
 static void show_status(void)
@@ -793,6 +807,7 @@ static void show_status(void)
     scr_time(4, TIME_YOU_ROW, player_secs(), COLOR_WHITE);
     scr_puts(0, TIME_AI_ROW, "AI", COLOR_WHITE);
     scr_time(4, TIME_AI_ROW, ai_secs(), COLOR_WHITE);
+    lastShown = player_secs();
 
     scr_puts(0, NODI_ROW, "nodes", COLOR_WHITE);
     scr_unum(6, NODI_ROW, (unsigned int)(nodes / 1000UL), COLOR_WHITE);
@@ -916,7 +931,7 @@ static u16 get_human_move(void)
             }
         } else {
             e = joy_poll();
-            if (!e) continue;
+            if (!e) { tick_clocks(); continue; }
 
             r = (u8)(joyCursor >> 4);
             f = (u8)(joyCursor & 7);
@@ -1059,19 +1074,27 @@ static void game_over(const char *msg)
  * si riparte dalla posizione iniziale e si rigiocano le semimosse restanti */
 static void undo_pair(void)
 {
-    u8 i;
-    if (!histN) {
+    u16 i, m;
+    char san[10];
+
+    if (histLen < 2) {
         scr_puts(0, MSG_ROW, "no undo", COLOR_LIGHTRED);
         sfx_error();
         return;
     }
-    histN = (histN >= 2) ? (u8)(histN - 2) : 0;
+    histLen -= 2;
     new_game();
-    for (i = 0; i < histN; i++)
-        commit_move(xrd16(i));
-    if (histN) {
-        h1 = M_FROM(xrd16((u8)(histN - 1)));
-        h2 = M_TO(xrd16((u8)(histN - 1)));
+    histN = 0;
+    histBase = 0;
+    for (i = 0; i < histLen; i++) {
+        m = gameHist[i];
+        san_of(m, san);
+        commit_move(m);
+        win_push(m, san);
+    }
+    if (histLen) {
+        h1 = M_FROM(gameHist[histLen - 1]);
+        h2 = M_TO(gameHist[histLen - 1]);
     } else {
         h1 = h2 = 0xFF;
     }
@@ -1085,6 +1108,7 @@ static void restart_game(void)
     h1 = h2 = 0xFF;
     histN = 0;
     histBase = 0;
+    histLen = 0;
     aiScore = 0;
     aiTicks = 0;
     timers_reset();
@@ -1175,6 +1199,7 @@ int main(void)
         new_game();
         histN = 0;
         histBase = 0;
+        histLen = 0;
         aiScore = 0;
         aiTicks = 0;
         timers_reset();

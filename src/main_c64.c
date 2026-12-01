@@ -733,12 +733,17 @@ static void help_screen(void)
     scr_puts(2, 7, "U           : UNDO", COLOR_LIGHTGREEN);
     scr_puts(2, 8, "Q           : MENU", COLOR_LIGHTGREEN);
 
-    scr_puts(2, 10, "ENGINE", COLOR_WHITE);
-    scr_puts(2, 11, "ALPHA-BETA + PVS", COLOR_LIGHTGREEN);
-    scr_puts(2, 12, "NULL MOVE, CHECK EXT", COLOR_LIGHTGREEN);
-    scr_puts(2, 13, "KILLER + HISTORY", COLOR_LIGHTGREEN);
-    scr_puts(2, 14, "QUIESCENCE, DEPTH 1-8", COLOR_LIGHTGREEN);
-    scr_puts(2, 15, "EASY MEDIUM HARD STRONG", COLOR_LIGHTGREEN);
+    scr_puts(2, 10, "MODES", COLOR_WHITE);
+    scr_puts(2, 11, "HUMAN VS AI : PICK COLOR", COLOR_LIGHTGREEN);
+    scr_puts(2, 12, "AI VS AI    : TWO LEVELS", COLOR_LIGHTGREEN);
+    scr_puts(2, 13, "CUSTOM      : SET POSITION", COLOR_LIGHTGREEN);
+
+    scr_puts(2, 15, "ENGINE", COLOR_WHITE);
+    scr_puts(2, 16, "ALPHA-BETA + PVS", COLOR_LIGHTGREEN);
+    scr_puts(2, 17, "NULL MOVE, CHECK EXT", COLOR_LIGHTGREEN);
+    scr_puts(2, 18, "KILLER + HISTORY", COLOR_LIGHTGREEN);
+    scr_puts(2, 19, "QUIESCENCE, DEPTH 1-8", COLOR_LIGHTGREEN);
+    scr_puts(2, 20, "EASY MEDIUM HARD STRONG", COLOR_LIGHTGREEN);
 
     scr_puts(13, 22, "PRESS ANY KEY", COLOR_WHITE);
     cgetc();
@@ -948,8 +953,8 @@ static void menu_headers(void)
 {
     scr_puts(0, 2, "LEVEL", COLOR_WHITE);
     scr_puts(0, 9, "COLOR", COLOR_WHITE);
-    scr_puts(0, 20, "JOY/CRSR FIRE", COLOR_WHITE);
-    scr_puts(0, 21, "Q:MENU", COLOR_WHITE);
+    scr_puts(0, 21, "JOY/CRSR FIRE", COLOR_WHITE);
+    scr_puts(0, 22, "Q:MENU", COLOR_WHITE);
 }
 
 /* credits e help usano tutto lo schermo: al ritorno ridisegna il menu */

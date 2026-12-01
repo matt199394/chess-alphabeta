@@ -892,7 +892,7 @@ static void title_screen(void)
     sid_note(0x1920, 0x10, 8);
     sid_note(0x218A, 0x10, 14);
 
-    scr_puts(13, 22, "PRESS ANY KEY", COLOR_WHITE);
+    scr_puts(13, 24, "PRESS ANY KEY", COLOR_WHITE);
     cgetc();
 }
 
@@ -1347,12 +1347,14 @@ int main(void)
 
     title_screen();
 
-    h1 = h2 = 0xFF;
-    joyCursor = 0xFF;
-    joyFrom = 0xFF;
     human = WHITE;
 
     for (;;) {
+        /* menu: scacchiera pulita, senza le evidenziazioni giallo/rosa
+           dell'ultima mossa della partita precedente */
+        h1 = h2 = 0xFF;
+        joyCursor = 0xFF;
+        joyFrom = 0xFF;
         emptyBoard = 1;
         draw_board();
         emptyBoard = 0;

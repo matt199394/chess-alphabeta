@@ -715,7 +715,7 @@ static void show_history(void)
     u16 last, first, pn, ai;
     u8 row, pos, num, k;
 
-    scr_puts(0, HIST_HEAD, "MOVES u=undo", COLOR_WHITE);
+    scr_puts(0, HIST_HEAD, "MOVES u:undo", COLOR_WHITE);
     scr_puts(0, HIST_COLROW, "WHITE", COLOR_WHITE);
     scr_puts(7, HIST_COLROW, "BLACK", COLOR_WHITE);
     for (row = 0; row < HIST_ROWS; row++)
@@ -827,6 +827,66 @@ static void show_status(void)
     scr_puts(7, DEPTH_ROW, "s", COLOR_WHITE);
 
     show_history();
+}
+
+/* ------------------------------------------------------------------ */
+/* schermata iniziale grafica                                          */
+/* ------------------------------------------------------------------ */
+
+/* casa 3x3 generica (stessa tecnica della scacchiera): pezzo "scavato"
+   nel blocco colorato; p = 0 per la casa vuota */
+static void title_square(u8 x, u8 y, u8 p, u8 col)
+{
+    u8 cr, cc, code;
+    u16 sbase = (u16)(SCR_BASE + y * 40 + x);
+
+    for (cr = 0; cr < 3; cr++) {
+        for (cc = 0; cc < 3; cc++) {
+            code = piece_code(p, cr, cc);
+            POKE((u16)(sbase + cr * 40 + cc), code);
+            POKE((u16)(COL_BASE + y * 40 + x + cr * 40 + cc), col);
+        }
+    }
+}
+
+/* schermata iniziale: i due eserciti fronteggiati, disegnati con i
+   glyph "Don's Gambit" del gioco; un tasto qualsiasi porta al menu */
+static void title_screen(void)
+{
+    static const u8 backrank[8] = { 3, 1, 2, 4, 5, 2, 1, 3 };  /* t n b q k b n t */
+    u8 f, r;
+    u8 x = 8;
+
+    scr_clear();
+    scr_puts(15, 2, "CHESS 2026", COLOR_YELLOW);
+
+    /* bianchi in alto: back rank (righe 6-8) e pedoni (9-11) */
+    for (r = 0; r < 2; r++) {
+        for (f = 0; f < 8; f++) {
+            u8 p = (r == 0) ? MAKE_PIECE((u8)(backrank[f] + 1), WHITE)
+                            : MAKE_PIECE(PAWN, WHITE);
+            title_square((u8)(x + 3 * f), (u8)(6 + 3 * r), p,
+                         ((f + r) & 1) ? COLOR_GRAY3 : COLOR_BLUE);
+        }
+    }
+
+    /* neri in basso, pedoni verso il centro (15-17) e back rank (18-20) */
+    for (r = 0; r < 2; r++) {
+        for (f = 0; f < 8; f++) {
+            u8 p = (r == 0) ? MAKE_PIECE(PAWN, BLACK)
+                            : MAKE_PIECE((u8)(backrank[f] + 1), BLACK);
+            title_square((u8)(x + 3 * f), (u8)(15 + 3 * r), p,
+                         ((f + r) & 1) ? COLOR_GRAY3 : COLOR_BLUE);
+        }
+    }
+
+    /* breve fanfara ascendente */
+    sid_note(0x10C5, 0x10, 8);
+    sid_note(0x1920, 0x10, 8);
+    sid_note(0x218A, 0x10, 14);
+
+    scr_puts(12, 21, "PRESS ANY KEY", COLOR_WHITE);
+    cgetc();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1202,6 +1262,8 @@ int main(void)
 
     init_engine();
     pollAbort = menu_check;
+
+    title_screen();
 
     h1 = h2 = 0xFF;
     joyCursor = 0xFF;

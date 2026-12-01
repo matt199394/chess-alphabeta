@@ -20,10 +20,19 @@ static u8 depth;
 static u32 nodeLimit;
 static u8 joyCursor;              /* casa 0x88 del cursore joystick */
 static u8 joyFrom;                /* casa selezionata (0xFF = nessuna) */
-static char aiMove[8];            /* ultima mossa del computer (e2-e4) */
-static u8 hasAiMove;              /* 1 = c'e' una mossa del computer da mostrare */
+static u8 human;                  /* colore dell'umano */
 static s16 aiScore;
 static u32 aiTicks;
+
+/* cronologia per l'elenco e l'undo: ultime HIST_MAX semimosse, coppie
+ * allineate (lo scarto avviene a due a due) */
+#define HIST_MAX 22
+static u16 histBase;              /* semimosse scartate dall'inizio partita */
+static u8  histN;
+
+/* richieste speciali di get_human_move (non sono mosse legali: > 13 bit) */
+#define UNDO_REQ ((u16)0xFFFE)
+#define MENU_REQ ((u16)0xFFFD)
 static u8  emptyBoard;           /* 1 = disegna la scacchiera senza pezzi (menu) */
 
 /* layout: schermo in banca VIC 2, scacchiera 3x3 caratteri per casa */
@@ -37,13 +46,18 @@ static u8  emptyBoard;           /* 1 = disegna la scacchiera senza pezzi (menu)
 #define RANK_COL_L 13             /* etichetta traversa sinistra */
 #define RANK_COL_R 38             /* etichetta traversa destra */
 
-#define MOVE_ROW   2              /* pannello: mossa del computer */
+#define TIME_YOU_ROW 2             /* pannello: cronometri CIA-TOD */
+#define TIME_AI_ROW  3
 #define NODI_ROW   4
 #define VAL_ROW    5
 #define DEPTH_ROW  6
-#define CHECK_ROW  8
-#define PROMPT_ROW 20
-#define MSG_ROW    21
+#define CHECK_ROW  7
+#define HIST_HEAD  8               /* intestazione elenco mosse */
+#define HIST_COLROW 9              /* testate delle due colonne */
+#define HIST_ROW   10
+#define HIST_ROWS  11
+#define PROMPT_ROW 21
+#define MSG_ROW    22
 #define OVER_ROW   23
 #define OVER_KEY_ROW 24
 #define PANEL_W    13             /* larghezza del pannello sinistro (colonne 0..12) */
@@ -227,6 +241,7 @@ static u8 to_screen(char c)
         case '(': return 0x28;
         case ')': return 0x29;
         case '?': return 0x3F;
+        case '=': return 0x1F;   /* '=' del pannello e delle SAN "e8=Q" */
         default:  return 0x20;
     }
 }
@@ -293,6 +308,18 @@ static void scr_clear(void)
     }
 }
 
+/* cursore dei menu: freccia sul glyph '<' (0x3C, mai usato dai testi) */
+#define CURSOR_CHR 0x3C
+#define COL_KEY    COLOR_LIGHTGREEN
+static const unsigned char cursorArrow[8] = {
+    0x40, 0x60, 0x70, 0x78, 0x78, 0x70, 0x60, 0x40
+};
+
+/* '=' leggibile al posto del '+' grande del font (glyph 0x1F) */
+static const unsigned char equalsGlyph[8] = {
+    0x00, 0x00, 0x3C, 0x3C, 0x00, 0x3C, 0x3C, 0x00
+};
+
 /* ------------------------------------------------------------------ */
 /* charset custom                                                     */
 /* ------------------------------------------------------------------ */
@@ -302,14 +329,26 @@ static void install_charset(void)
     u8 t, cell, i, c;
     u16 j;
 
-    /* azzera tutto il charset */
+    /* azzera tutto il charset tranne la finestra 1408-1663 ($8D80-$8E7F,
+       glyph 176-207: mai disegnati) riservata alla cronologia mosse */
     for (j = 0; j < 2048; j++) {
-        POKE((u16)(CHR_BASE + j), 0x00);
+        if (j < 1408 || j >= 1664)
+            POKE((u16)(CHR_BASE + j), 0x00);
     }
 
     /* font "1-writer": solo i glyph 0x00-0x3F (testo: A-Z, cifre, punteggiatura) */
     for (j = 0; j < 512; j++) {
         POKE((u16)(CHR_BASE + j), font_writer[j]);
+    }
+
+    /* cursore dei menu: freccia al posto del glyph '<' (mai usato) */
+    for (i = 0; i < 8; i++) {
+        POKE((u16)(CHR_BASE + CURSOR_CHR * 8 + i), cursorArrow[i]);
+    }
+
+    /* '=' leggibile al posto del '+' grande del font (glyph 0x1F) */
+    for (i = 0; i < 8; i++) {
+        POKE((u16)(CHR_BASE + 0x1F * 8 + i), equalsGlyph[i]);
     }
 
     /* blocco solido al glyph 0xE0: case vuote (tutti i bit a 1 =
@@ -330,6 +369,101 @@ static void install_charset(void)
             }
         }
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* timer: TOD delle due CIA                                            */
+/* ------------------------------------------------------------------ */
+
+/* CIA1 TOD ($DC08-$DC0B) = cronometro dell'umano, CIA2 TOD ($DD08-$DD0B)
+ * = cronometro del computer. Il TOD gira a 50 Hz (PAL) e conta in BCD:
+ * decimi, secondi, minuti, ore (bit 7 = PM). All'apertura di un segmento
+ * si azzera il TOD di chi e' al tratto (con CRB bit 7 = 0 la scrittura
+ * imposta l'ora; scrivendo le ore il conteggio parte) e alla chiusura si
+ * legge e accumula in secondi. Lettura: le ore per prime (congelano i
+ * contatori), i decimi per ultimi (li sbloccano). */
+#define CIA1_TOD 0xDC08
+#define CIA2_TOD 0xDD08
+
+#define SEG_PLAYER 0
+#define SEG_AI     1
+
+static u32 plSec, aiSec;
+static u8  segWho;
+
+static u8 bcd2bin(u8 v)
+{
+    return (u8)((v >> 4) * 10 + (v & 0x0F));
+}
+
+static u32 tod_secs(u16 base)
+{
+    u8 h = PEEK((u16)(base + 3));    /* ore: congela i contatori */
+    u8 m = PEEK((u16)(base + 2));
+    u8 s = PEEK((u16)(base + 1));
+    u32 t;
+
+    (void)PEEK(base);                /* decimi: sblocca i contatori */
+    t = (u32)(bcd2bin((u8)(h & 0x3F)) % 12) * 3600UL
+      + (u32)bcd2bin(m) * 60UL + (u32)bcd2bin(s);
+    if (h & 0x80) t += 43200UL;
+    return t;
+}
+
+static void tod_start(u16 base)
+{
+    u16 crb = (u16)(base + 7);
+    POKE(crb, (u8)(PEEK(crb) & 0x7F));  /* bit 7 = 0: scrivere = impostare */
+    POKE(base, 0);                      /* decimi */
+    POKE((u16)(base + 1), 0);           /* secondi */
+    POKE((u16)(base + 2), 0);           /* minuti */
+    POKE((u16)(base + 3), 0);           /* ore: fa partire il conteggio */
+}
+
+static u32 player_secs(void)
+{
+    return plSec + (segWho == SEG_PLAYER ? tod_secs(CIA1_TOD) : 0UL);
+}
+
+static u32 ai_secs(void)
+{
+    return aiSec + (segWho == SEG_AI ? tod_secs(CIA2_TOD) : 0UL);
+}
+
+/* chiude il segmento corrente (se diverso) e apre quello di who */
+static void seg_open(u8 who)
+{
+    if (segWho == who) return;
+    if (segWho == SEG_PLAYER) plSec += tod_secs(CIA1_TOD);
+    else                      aiSec += tod_secs(CIA2_TOD);
+    segWho = who;
+    tod_start(who == SEG_PLAYER ? CIA1_TOD : CIA2_TOD);
+}
+
+/* azzera entrambi i cronometri (nuova partita) */
+static void timers_reset(void)
+{
+    plSec = aiSec = 0;
+    segWho = SEG_PLAYER;
+    tod_start(CIA1_TOD);
+    tod_start(CIA2_TOD);
+}
+
+/* m:ss da secondi */
+static void scr_time(u8 x, u8 y, u32 s, u8 color)
+{
+    unsigned int m = (unsigned int)((s / 60UL) % 100);
+    char b[6];
+    u8 i = 0;
+
+    if (m >= 10) b[i++] = (char)('0' + m / 10);
+    b[i++] = (char)('0' + (m % 10));
+    b[i++] = ':';
+    b[i++] = (char)('0' + ((s % 60UL) / 10UL));
+    b[i++] = (char)('0' + (s % 10UL));
+    b[i] = 0;
+    scr_blank(x, y, 6, COLOR_BLACK);
+    scr_puts(x, y, b, color);
 }
 
 /* ------------------------------------------------------------------ */
@@ -394,16 +528,18 @@ static void draw_board(void)
     scr_clear();
     scr_puts(0, 0, "CHESS 2026", COLOR_WHITE);
 
-    /* etichette colonne in alto */
-    for (f = 0; f < 8; f++) {
-        scr_put((u8)(BOARD_X + 3 * f + 1), FILE_ROW,
-                to_screen((char)('a' + (flip ? (7 - f) : f))), COLOR_WHITE);
-    }
+    /* etichette colonne in alto (nel menu la scacchiera e' vuota) */
+    if (!emptyBoard)
+        for (f = 0; f < 8; f++) {
+            scr_put((u8)(BOARD_X + 3 * f + 1), FILE_ROW,
+                    to_screen((char)('a' + (flip ? (7 - f) : f))), COLOR_WHITE);
+        }
 
     for (r = 0; r < 8; r++) {
         rank = flip ? r : (u8)(7 - r);
-        scr_put(RANK_COL_R, (u8)(BOARD_Y + 3 * r + 1),
-                to_screen((char)('1' + rank)), COLOR_WHITE);
+        if (!emptyBoard)
+            scr_put(RANK_COL_R, (u8)(BOARD_Y + 3 * r + 1),
+                    to_screen((char)('1' + rank)), COLOR_WHITE);
         for (f = 0; f < 8; f++) {
             file = flip ? (u8)(7 - f) : f;
             sq = (u8)((rank << 4) | file);
@@ -419,6 +555,147 @@ static void paint_sq(u8 sq)
     draw_square(sq);
 }
 
+/* ------------------------------------------------------------------ */
+/* notazione algebrica internazionale (SAN) + cronologia mosse         */
+/* ------------------------------------------------------------------ */
+
+/* SAN della mossa m (posizione PRIMA di applicarla): pezzo, cattura,
+ * disambiguazione (sulle mosse legali), arrocco, promozione. Il suffisso
+ * +/# lo aggiunge apply_move sulla posizione risultante. buf >= 8 byte
+ * (il massimo e' "Qh4xe1#"). La lista dei legali sta sullo stack
+ * software: qui non c'e' ricerca in corso. */
+static void san_of(u16 m, char *buf)
+{
+    u16 lst[MAXMOVES];
+    u8 from = M_FROM(m), to = M_TO(m), pr = M_PROMO(m);
+    u8 p = board[from], pt = PT(p);
+    u8 isEp = (u8)(pt == PAWN && epSq >= 0 && to == (u8)epSq &&
+                   (to & 7) != (from & 7));
+    u8 capture = (u8)(board[to] || isEp);
+    u8 n, i, pos = 0;
+
+    if (pt == KING && ((u8)(to - from) == 2 || (u8)(from - to) == 2)) {
+        buf[pos++] = 'O'; buf[pos++] = '-'; buf[pos++] = 'O';
+        if (to < from) { buf[pos++] = '-'; buf[pos++] = 'O'; }
+    } else {
+        if (pt != PAWN) {
+            u8 fSame = 0, rSame = 0, amb = 0;
+            buf[pos++] = " PNBRQK"[pt];
+            n = legal_moves(lst);
+            for (i = 0; i < n; i++) {
+                u8 o = M_FROM(lst[i]);
+                if (M_TO(lst[i]) == to && o != from && PT(board[o]) == pt) {
+                    amb = 1;
+                    if ((o & 7) == (from & 7)) fSame = 1;
+                    if ((o >> 4) == (from >> 4)) rSame = 1;
+                }
+            }
+            if (amb) {
+                if (!fSame) buf[pos++] = (char)('a' + (from & 7));
+                else if (!rSame) buf[pos++] = (char)('1' + (from >> 4));
+                else {
+                    buf[pos++] = (char)('a' + (from & 7));
+                    buf[pos++] = (char)('1' + (from >> 4));
+                }
+            }
+            if (capture) buf[pos++] = 'x';
+        } else if (capture) {
+            buf[pos++] = (char)('a' + (from & 7));
+            buf[pos++] = 'x';
+        }
+        buf[pos++] = (char)('a' + (to & 7));
+        buf[pos++] = (char)('1' + (to >> 4));
+        if (pt == PAWN && (to >= 112 || to < 16)) {
+            buf[pos++] = '=';
+            buf[pos++] = "NBRQ"[pr];
+        }
+    }
+    buf[pos] = 0;
+}
+
+static u16 xrd16(u8 i)
+{
+    u16 a = (u16)(0x8D80 + i * 2);
+    return (u16)(PEEK(a) | ((u16)PEEK((u16)(a + 1)) << 8));
+}
+
+static void xwr16(u8 i, u16 v)
+{
+    u16 a = (u16)(0x8D80 + i * 2);
+    POKE(a, (u8)(v & 0xFF));
+    POKE((u16)(a + 1), (u8)(v >> 8));
+}
+
+/* le stringhe SAN stanno nella coda libera del charset ($8D80 + 44 +
+ * i*9): i glyph dei pezzi arrivano al massimo a 171 e il blocco casa e'
+ * a 0xE0, quindi la finestra glyph 176-207 resta libera (44 + 22*9 = 242
+ * byte sui 256 disponibili) */
+static u8 *hist_san_ptr(u8 i)
+{
+    return (u8 *)(u16)(0x8D80 + HIST_MAX * 2 + i * 9);
+}
+
+static void hist_push(u16 m, const char *san)
+{
+    u8 i;
+    if (histN == HIST_MAX) {
+        for (i = 0; i < HIST_MAX - 2; i++) {
+            xwr16(i, xrd16((u8)(i + 2)));
+            memcpy(hist_san_ptr(i), hist_san_ptr((u8)(i + 2)), 9);
+        }
+        histN = (u8)(HIST_MAX - 2);
+        histBase = (u16)(histBase + 2);
+    }
+    xwr16(histN, m);
+    /* 9 byte: SAN (max 8 caratteri) + NUL */
+    memcpy(hist_san_ptr(histN), san, 9);
+    histN++;
+}
+
+/* elenco mosse: coppie SAN "12.Nf3 Nc6", colonna bianco a sinistra e
+ * nero a destra, scorre sulle ultime HIST_ROWS coppie */
+static void show_history(void)
+{
+    char line[8];
+    char rb[7];
+    u16 last, first, pn, ai;
+    u8 row, pos, num, k;
+
+    scr_puts(0, HIST_HEAD, "MOVES u=undo", COLOR_WHITE);
+    scr_puts(0, HIST_COLROW, "WHITE", COLOR_WHITE);
+    scr_puts(7, HIST_COLROW, "BLACK", COLOR_WHITE);
+    for (row = 0; row < HIST_ROWS; row++)
+        scr_blank(0, HIST_ROW + row, PANEL_W, COLOR_BLACK);
+    if (!histN) return;
+
+    last = (u16)((histBase + histN - 1) >> 1);
+    first = (u16)(last + 1 > HIST_ROWS ? last + 1 - HIST_ROWS : 0);
+
+    for (pn = first; pn <= last; pn++) {
+        row = (u8)(pn - first);
+        pos = 0;
+        num = (u8)(pn + 1);
+        if (num >= 100) line[pos++] = (char)('0' + num / 100);
+        if (num >= 10)  line[pos++] = (char)('0' + (num / 10) % 10);
+        line[pos++] = (char)('0' + num % 10);
+        line[pos++] = '.';
+        ai = (u16)(pn << 1);
+        if (ai >= histBase && ai < (u16)(histBase + histN)) {
+            u8 *s = hist_san_ptr((u8)(ai - histBase));
+            for (k = 0; pos < 7 && s[k]; k++) line[pos++] = (char)s[k];
+        }
+        line[pos] = 0;
+        scr_puts(0, HIST_ROW + row, line, COLOR_WHITE);
+        ai++;
+        if (ai >= histBase && ai < (u16)(histBase + histN)) {
+            u8 *s = hist_san_ptr((u8)(ai - histBase));
+            for (k = 0; k < 6 && s[k]; k++) rb[k] = (char)s[k];
+            rb[k] = 0;
+            scr_puts(7, HIST_ROW + row, rb, COLOR_WHITE);
+        }
+    }
+}
+
 /* applica una mossa e ridisegna solo le case toccate (niente draw_board).
    Arrocco ed en passant muovono piu' di un pezzo: lì si ridisegna tutto. */
 static void apply_move(u16 m)
@@ -427,10 +704,19 @@ static void apply_move(u16 m)
     u8 to = M_TO(m);
     u8 t = PT(board[from]);
     u8 oh2 = h2;
+    char san[10];              /* SAN max 8 caratteri + '+' + NUL */
     u8 complex = (t == KING && ((u8)(to-from) == 2 || (u8)(from-to) == 2)) ||
                  (t == PAWN && !board[to] && (u8)(to & 7) != (u8)(from & 7));
 
+    san_of(m, san);
     commit_move(m);
+    /* suffisso + / # sulla posizione risultante */
+    if (in_check()) {
+        u8 l = (u8)strlen(san);
+        san[l] = (u8)(has_legal_moves() ? '+' : '#');
+        san[l + 1] = 0;
+    }
+    hist_push(m, san);
     h1 = from;
     h2 = to;
     joyFrom = 0xFF;
@@ -447,8 +733,10 @@ static void apply_move(u16 m)
 
 static void show_status(void)
 {
-    scr_puts(0, MOVE_ROW, "AI:", COLOR_WHITE);
-    scr_puts(3, MOVE_ROW, aiMove, COLOR_YELLOW);
+    scr_puts(0, TIME_YOU_ROW, "YOU", COLOR_WHITE);
+    scr_time(4, TIME_YOU_ROW, player_secs(), COLOR_WHITE);
+    scr_puts(0, TIME_AI_ROW, "AI", COLOR_WHITE);
+    scr_time(4, TIME_AI_ROW, ai_secs(), COLOR_WHITE);
 
     scr_puts(0, NODI_ROW, "nodes", COLOR_WHITE);
     scr_unum(6, NODI_ROW, (unsigned int)(nodes / 1000UL), COLOR_WHITE);
@@ -462,6 +750,8 @@ static void show_status(void)
     scr_puts(3, DEPTH_ROW, "t", COLOR_WHITE);
     scr_unum(4, DEPTH_ROW, (unsigned int)(aiTicks / 60UL), COLOR_WHITE);
     scr_puts(7, DEPTH_ROW, "s", COLOR_WHITE);
+
+    show_history();
 }
 
 /* ------------------------------------------------------------------ */
@@ -542,6 +832,8 @@ static u16 get_human_move(void)
     for (;;) {
         if (kbhit()) {
             int c = cgetc();
+            if (klen == 0 && (c == 'u' || c == 'U')) return UNDO_REQ;
+            if (klen == 0 && (c == 'q' || c == 'Q')) return MENU_REQ;
             if (c == 13 || c == 10) {
                 kb[klen] = 0;
                 if (klen == 0) continue;
@@ -613,31 +905,83 @@ static u16 get_human_move(void)
     }
 }
 
-static u8 ask_level(void)
-{
-    int c;
+/* ------------------------------------------------------------------ */
+/* menu principale a cursore (joystick o CRSR, fire/RETURN conferma)    */
+/* ------------------------------------------------------------------ */
 
-    scr_puts(0, 2, "LEVEL", COLOR_WHITE);
-    scr_puts(0, 4, "1 EASY", COLOR_WHITE);
-    scr_puts(0, 5, "2 MEDIUM", COLOR_WHITE);
-    scr_puts(0, 6, "3 HARD", COLOR_WHITE);
-    scr_puts(0, 7, "4 STRONG", COLOR_WHITE);
-    scr_puts(0, 9, "CHOICE:", COLOR_WHITE);
-    do { c = cgetc(); } while (c < '1' || c > '4');
-    scr_put(7, 9, to_screen((char)c), COLOR_WHITE);
-    return (u8)(c - '1');
+/* svuota il pannello sotto il titolo: niente residui */
+static void menu_clear(void)
+{
+    u8 y;
+    for (y = 2; y <= 24; y++)
+        scr_blank(0, y, PANEL_W, COLOR_BLACK);
 }
 
-static u8 ask_color(void)
+/* voce di menu: colonna 0 = cursore (freccia se selezionata, spazio
+ * altrimenti); il testo e' troncato a PANEL_W, quindi non finisce mai
+ * sulla scacchiera */
+static void put_item(u8 y, u8 selected, const char *txt, u8 color)
 {
-    int c;
+    u8 x = 2;
+    scr_put(0, y, selected ? CURSOR_CHR : 0x20, COL_KEY);
+    while (*txt && x < PANEL_W) {
+        scr_put(x, y, to_screen(*txt), color);
+        x++;
+        txt++;
+    }
+}
 
-    scr_puts(0, 11, "COLOR:", COLOR_WHITE);
-    scr_puts(0, 12, "1 WHITE", COLOR_WHITE);
-    scr_puts(0, 13, "2 BLACK", COLOR_WHITE);
-    do { c = cgetc(); } while (c < '1' || c > '2');
-    scr_put(7, 11, to_screen((char)c), COLOR_WHITE);
-    return (u8)(c - '1');
+static const char *const lvName[4] = { "EASY", "MEDIUM", "HARD", "STRONG" };
+
+/* le voci gia' scelte sono in giallo, la voce sotto il cursore ha la
+ * freccia; su/giu' ricircolano sui 7 elementi (4 livelli, 2 colori,
+ * PLAY) */
+static void menu_draw(u8 cur)
+{
+    u8 i;
+    for (i = 0; i < 4; i++)
+        put_item((u8)(4 + i), (u8)(i == cur), lvName[i],
+                 (u8)(level == i ? COLOR_YELLOW : COLOR_WHITE));
+    put_item(11, (u8)(cur == 4), "WHITE",
+             (u8)(human == WHITE ? COLOR_YELLOW : COLOR_WHITE));
+    put_item(12, (u8)(cur == 5), "BLACK",
+             (u8)(human == BLACK ? COLOR_YELLOW : COLOR_WHITE));
+    put_item(15, (u8)(cur == 6), "PLAY", COLOR_WHITE);
+}
+
+static void menu_run(void)
+{
+    u8 cur = level;
+    u8 e;
+
+    menu_clear();
+    scr_puts(0, 2, "LEVEL", COLOR_WHITE);
+    scr_puts(0, 9, "COLOR", COLOR_WHITE);
+    scr_puts(0, 20, "JOY/CRSR FIRE", COLOR_WHITE);
+    menu_draw(cur);
+    for (;;) {
+        if (kbhit()) {
+            int c = cgetc();
+            if (c == 0x11) e = JB_DOWN;          /* CRSR giu' */
+            else if (c == 0x91) e = JB_UP;       /* CRSR su */
+            else if (c == 13 || c == 10 || c == ' ') e = JB_FIRE;
+            else continue;
+        } else {
+            e = joy_poll();
+            if (!e) continue;
+        }
+        if (e & JB_FIRE) {
+            if (cur < 4) level = cur;
+            else if (cur == 4) human = WHITE;
+            else if (cur == 5) human = BLACK;
+            else return;
+            sfx(93, 0x40);
+            menu_draw(cur);
+            continue;
+        }
+        cur = (e & JB_UP) ? (u8)((cur + 6) % 7) : (u8)((cur + 1) % 7);
+        menu_draw(cur);
+    }
 }
 
 static void game_over(const char *msg)
@@ -653,58 +997,52 @@ static void game_over(const char *msg)
     cgetc();
 }
 
+/* annulla la mossa dell'umano e la risposta del computer ('u' nel gioco):
+ * a livello di partita il motore mantiene un solo livello di undo, quindi
+ * si riparte dalla posizione iniziale e si rigiocano le semimosse restanti */
+static void undo_pair(void)
+{
+    u8 i;
+    if (!histN) {
+        scr_puts(0, MSG_ROW, "no undo", COLOR_LIGHTRED);
+        sfx(228, 0x20);
+        return;
+    }
+    histN = (histN >= 2) ? (u8)(histN - 2) : 0;
+    new_game();
+    for (i = 0; i < histN; i++)
+        commit_move(xrd16(i));
+    if (histN) {
+        h1 = M_FROM(xrd16((u8)(histN - 1)));
+        h2 = M_TO(xrd16((u8)(histN - 1)));
+    } else {
+        h1 = h2 = 0xFF;
+    }
+    draw_board();
+    show_history();
+}
+
 static void restart_game(void)
 {
     new_game();
     h1 = h2 = 0xFF;
-    hasAiMove = 0;
+    histN = 0;
+    histBase = 0;
+    aiScore = 0;
+    aiTicks = 0;
+    timers_reset();
     draw_board();
 }
 
-int main(void)
+/* 1 = esci dal programma (RUN-STOP / '.'), 0 = torna al menu ('q') */
+static u8 game_loop(void)
 {
-    u8 human;
     u16 m;
     s16 score;
     u32 t0, t1;
-    u8 running = 1;
 
-    h1 = h2 = 0xFF;
-    joyCursor = 0xFF;
-    joyFrom = 0xFF;
-    hasAiMove = 0;
-
-    POKE(0xD020, COLOR_BLACK);               /* bordo */
-    POKE(0xD021, COLOR_BLACK);               /* sfondo */
-
-    install_charset();
-    POKE(0xDD00, (u8)((PEEK(0xDD00) & 0xFC) | 0x01));  /* banca VIC 2 */
-    POKE(0xD018, 0x13);                      /* schermo $8400, charset $8800 */
-
-    init_engine();
-    new_game();
-
-    emptyBoard = 1;
-    draw_board();
-    emptyBoard = 0;
-
-    level = ask_level();
-    human = ask_color();
-    human = (human == 0) ? WHITE : BLACK;
-    flip = (human == BLACK) ? 1 : 0;
-
-    switch (level) {
-        case 0:  depth = 1; nodeLimit = 0; quiesceMax = 0; thinkSeconds = 0; break;
-        case 1:  depth = 3; nodeLimit = 0; quiesceMax = 2; thinkSeconds = 5; break;
-        case 2:  depth = 4; nodeLimit = 0; quiesceMax = 4; thinkSeconds = 20; break;
-        default: depth = 5; nodeLimit = 0; quiesceMax = 4; thinkSeconds = 60; break;
-    }
-
-    draw_board();
-
-    while (running) {
-        joyCursor = 0xFF;
-        joyFrom = 0xFF;
+    for (;;) {
+        seg_open((u8)(side == human ? SEG_PLAYER : SEG_AI));
 
         if (!has_legal_moves()) {
             if (in_check())
@@ -724,10 +1062,13 @@ int main(void)
         } else
             scr_blank(0, CHECK_ROW, 8, COLOR_BLACK);
 
+        show_status();
+
         if (side == human) {
-            if (hasAiMove) show_status();
             m = get_human_move();
-            if (m == MOVE_NONE) break;
+            if (m == MENU_REQ) return 0;
+            if (m == UNDO_REQ) { undo_pair(); continue; }
+            if (m == MOVE_NONE) return 1;
             apply_move(m);
             sfx(93, 0x40);
         } else {
@@ -738,17 +1079,53 @@ int main(void)
             if (m == MOVE_NONE) continue;
             apply_move(m);
             sfx(93, 0x40);
-            aiMove[0] = (char)('a' + (h1 & 7));
-            aiMove[1] = (char)('1' + (h1 >> 4));
-            aiMove[2] = '-';
-            aiMove[3] = (char)('a' + (h2 & 7));
-            aiMove[4] = (char)('1' + (h2 >> 4));
-            aiMove[5] = 0;
             aiScore = score;
             aiTicks = (u32)(t1 - t0);
-            hasAiMove = 1;
         }
     }
+}
 
-    return 0;
+int main(void)
+{
+    POKE(0xD020, COLOR_BLACK);               /* bordo */
+    POKE(0xD021, COLOR_BLACK);               /* sfondo */
+
+    install_charset();
+    POKE(0xDD00, (u8)((PEEK(0xDD00) & 0xFC) | 0x01));  /* banca VIC 2 */
+    POKE(0xD018, 0x13);                      /* schermo $8400, charset $8800 */
+
+    init_engine();
+
+    h1 = h2 = 0xFF;
+    joyCursor = 0xFF;
+    joyFrom = 0xFF;
+    human = WHITE;
+
+    for (;;) {
+        emptyBoard = 1;
+        draw_board();
+        emptyBoard = 0;
+
+        menu_run();
+
+        flip = (human == BLACK) ? 1 : 0;
+
+        switch (level) {
+            case 0:  depth = 1; nodeLimit = 0; quiesceMax = 0; thinkSeconds = 0; break;
+            case 1:  depth = 3; nodeLimit = 0; quiesceMax = 2; thinkSeconds = 5; break;
+            case 2:  depth = 4; nodeLimit = 0; quiesceMax = 4; thinkSeconds = 20; break;
+            default: depth = 5; nodeLimit = 0; quiesceMax = 4; thinkSeconds = 60; break;
+        }
+
+        new_game();
+        histN = 0;
+        histBase = 0;
+        aiScore = 0;
+        aiTicks = 0;
+        timers_reset();
+        draw_board();
+
+        if (game_loop())
+            return 0;
+    }
 }

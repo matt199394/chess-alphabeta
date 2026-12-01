@@ -9,6 +9,13 @@ build.
 
 - 3×3-character board (24×24) with custom-drawn pieces in a relocated charset.
 - Human vs. computer, 4 difficulty levels (time-limited).
+- Cursor menu (joystick or CRSR keys, FIRE/RETURN/SPACE to confirm) to choose
+  level and color.
+- Per-player chess clocks on the CIA 1/2 TOD registers (50 Hz BCD), shown in
+  the side panel.
+- Move list in international algebraic notation (SAN), with disambiguation,
+  `O-O`/`O-O-O`, `=Q`, `+`/`#`.
+- Undo of the last move pair with `u`; back to the menu with `q`.
 - Input by keyboard (`e2e4`) or joystick (port 2, fallback port 1).
 - SID sound effects: valid move, invalid move, check.
 - English UI, title `CHESS 2026`.
@@ -22,6 +29,12 @@ Requires the [cc65](https://cc65.github.io/) toolchain (`cl65`).
 make            # -> scacchi64.prg
 make clean
 ```
+
+The build links with the custom config `c64-chess.cfg` (derived from the
+default `c64.cfg`): it adds an `XRAM` memory region at `$9000-$BFFF` holding
+the `XSEG` segment with the search buffers (`moveBuf`/`scoreBuf`, 4800 B).
+Those buffers are zeroed explicitly in `init_engine()`, because the cc65
+startup only clears the standard `BSS` segment.
 
 Run in VICE:
 
@@ -41,10 +54,11 @@ The game runs with the VIC-II in **bank 2** (`$8000-$BFFF`), selected by
 
 | Region | Address | Size | Notes |
 |---|---|---|---|
-| Program (code + RODATA + DATA) | `$0801` – `~$5F77` | ~22 KB | BASIC stub, code, const tables (glyphs, font) |
-| BSS (static variables) | `~$5F94` – `~$8384` | ~9.2 KB | engine arrays + UI state |
+| Program (code + RODATA + DATA) | `$0801` – `~$7231` | ~26.5 KB | BASIC stub, code, const tables (glyphs, font) |
+| BSS (static variables) | `~$720D` – `~$8001` | ~3.5 KB | engine + UI state |
+| XSEG (search buffers) | `$9000` – `~$A2BF` | 4800 B | `moveBuf`/`scoreBuf`, cleared in `init_engine()` |
 | Screen (video matrix) | `$8400` – `$87E7` | 1000 B | 40×25, `$D018` = `$13` |
-| Charset (custom) | `$8800` – `$8FFF` | 2048 B | text font + piece glyphs |
+| Charset (custom) | `$8800` – `$8FFF` | 2048 B | text font + piece glyphs; the tail window `$8D80-$8E7F` stores the SAN history |
 | Color RAM | `$D800` – `$DBE7` | 1000 B | fixed hardware location |
 | Software stack | `$C000` – `$CFFF` | 4096 B | `__HIMEM__` = `$D000`, `__STACKSIZE__` = `$1000` |
 
@@ -57,9 +71,12 @@ not your RAM). Therefore:
 - with screen at `$8400` and charset at `$8800`, the BSS **must stay below
   `$8400`**, or the static variables overwrite the screen.
 
-The BSS is placed right after the code, so **every added function/variable
-pushes the BSS up**. After any change, check `build/c64.map`: the `BSS` segment
-must end below `$8400`.
+The search buffers break this rule for the *CPU only*: they live in
+`XSEG` at `$9000-$BFFF`, RAM the VIC never fetches (it only reads the screen
+and the charset). The cc65 startup already switches the BASIC ROM off
+(`$01 = ...110`), so the CPU always sees RAM there. The BSS is placed right
+after the code, so **every added function/variable pushes the BSS up**. After
+any change, check `build/c64.map`: the `BSS` segment must end below `$8400`.
 
 The charset stores the piece glyphs "Don's Gambit" (extracted from
 `dongambit.png`, 24×24) **already decoded** (0 = piece pixel drawn in the

@@ -25,8 +25,14 @@ u16 keyHist[MAXKEYS];
 u32 nodes;
 
 static u8  histPly;                       /* ply della ricerca in corso */
+
+/* I due buffer di ricerca (4800 byte) non stanno nel BSS sotto $8400:
+   stanno in XSEG, regione RAM a $9000-$BFFF (c64-chess.cfg). Il crt0
+   non azzera XSEG: init_engine() li mette a zero esplicitamente. */
+#pragma bss-name(push, "XSEG")
 static u16 moveBuf[MAXPLY][MAXMOVES];
 static s16 scoreBuf[MAXPLY][MAXMOVES];
+#pragma bss-name(pop)
 
 typedef struct {
     s16 eval;
@@ -217,6 +223,10 @@ void init_engine(void)
             q = (u8)((rank << 3) | file);
             sq64[sq] = q;
         }
+
+    /* XSEG non e' azzerato dal crt0 */
+    memset(moveBuf, 0, sizeof(moveBuf));
+    memset(scoreBuf, 0, sizeof(scoreBuf));
 }
 
 void new_game(void)
@@ -1186,8 +1196,10 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
 
 u16 think(u8 maxDepth, u32 maxNodes, s16 *score)
 {
-    static u16 rootList[MAXMOVES];
-    static s16 rootSc[MAXMOVES];
+    /* la radice usa moveBuf[0]/scoreBuf[0]: search() e quiesce() partono
+       sempre da ply >= 1 e non toccano mai il ply 0 */
+    u16 *const rootList = moveBuf[0];
+    s16 *const rootSc = scoreBuf[0];
     u8 n, i, d;
     u16 m, bestMove;
     s16 alpha, best, s;

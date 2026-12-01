@@ -4,7 +4,7 @@
 #   make clean
 
 CC65     = cl65
-C64FLAGS = -t c64 -Oirs -DUSE_ASM_MOVEGEN -Wl -D,__STACKSIZE__=0x1000
+C64FLAGS = -t c64 -Oirs -DUSE_ASM_MOVEGEN -C c64-chess.cfg -Wl -D,__STACKSIZE__=0x1000
 
 all: scacchi64.prg
 

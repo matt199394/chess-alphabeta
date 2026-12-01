@@ -73,6 +73,9 @@ static u16 zCastle[16];
 static u16 zEp[8];
 static u16 zSide;
 static u8  sq64[128];
+/* history heuristic: [pezzo][casa di destinazione], valori 0..90 sempre
+ * sotto il minimo MVV-LVA delle catture (100) e dei killer (95) */
+static u8  histTab[15][64];
 #pragma bss-name(pop)
 
 /* indice nelle tabelle posizionali: per il bianco la traversa va
@@ -238,6 +241,7 @@ void init_engine(void)
     memset(moveBuf, 0, sizeof(moveBuf));
     memset(scoreBuf, 0, sizeof(scoreBuf));
     memset(keyHist, 0, sizeof(keyHist));
+    memset(histTab, 0, sizeof(histTab));
 }
 
 void new_game(void)
@@ -1152,9 +1156,10 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
 {
     u16 *list;
     s16 *sc;
-    u8 n, i, k, chk, legal = 0, svTok;
+    u8 n, i, k, kq, chk, legal = 0, svTok, ord, first = 1;
     u16 m;
     s16 score, best = -EVAL_INF;
+    s8 dd;
 
     nodes++;
     if (nodes >= nodeLimit) { stopFlag = 1; return 0; }
@@ -1171,14 +1176,52 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
     compute_king_info();
     chk = inCheckFlag;
     svTok = pinToken;
+    if (chk) depth = (s8)(depth + 1);    /* estensione scacco */
+    dd = (s8)(depth - 1);
+
+    /* null-move (R=2): con molto materiale non-pedone lo zugzwang e'
+       remoto; esclude anche i nodei sotto scacco e le beta da matto */
+    if (!chk && depth >= 3 && npm > 1300 && beta < EVAL_MATE - 200) {
+        u16 svKey = posKey;
+        s8  svEp = epSq;
+        u8  svHalf = halfmove;
+
+        side ^= 1;
+        posKey ^= zSide;
+        if (epSq >= 0) posKey ^= zEp[epSq & 7];
+        epSq = -1;
+        halfmove++;
+        score = (s16)(-search((s8)(depth - 3), (s16)(-beta),
+                              (s16)(-(beta - 1)), (u8)(ply + 1)));
+        side ^= 1;
+        posKey = svKey;
+        epSq = svEp;
+        halfmove = svHalf;
+        pinToken = svTok;
+        inCheckFlag = chk;
+        if (stopFlag) return 0;
+        if (score >= beta) return beta;
+    }
 
     k = partition_tactical(list, n);
     for (i = 0; i < k; i++) sc[i] = move_score(list[i]);
-    i = k;
-    if (killer[ply][0]) i = promote_move(list, n, i, killer[ply][0]);
-    if (killer[ply][1]) i = promote_move(list, n, i, killer[ply][1]);
+    kq = k;
+    if (killer[ply][0]) kq = promote_move(list, n, kq, killer[ply][0]);
+    if (killer[ply][1]) kq = promote_move(list, n, kq, killer[ply][1]);
+    if (kq > k) {
+        sc[k] = 95;              /* i killer stanno sopra la history */
+        if (kq > k + 1) sc[k + 1] = 95;
+    }
+    ord = k;
+    if (depth >= 3) {
+        /* ai nodi profondi ordina anche le tranquille con la history:
+           il costo della selezione e' ripagato dai tagli anticipati */
+        ord = n;
+        for (i = kq; i < n; i++)
+            sc[i] = (s16)histTab[board[M_FROM(list[i])]][sq64[M_TO(list[i])]];
+    }
     for (i = 0; i < n; i++) {
-        m = (i < k) ? pick(list, sc, k, i) : list[i];
+        m = pick(list, sc, ord, i);
         if (chk) {
             if (!push_legal(m)) continue;
         } else {
@@ -1186,7 +1229,18 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
             make_move(m);
         }
         legal = 1;
-        score = (s16)(-search((s8)(depth - 1), (s16)-beta, (s16)-alpha, (u8)(ply + 1)));
+        if (first) {
+            first = 0;
+            /* prima mossa legale: finestra completa */
+            score = (s16)(-search(dd, (s16)-beta, (s16)-alpha, (u8)(ply + 1)));
+        } else {
+            /* PVS: finestra nulla, ritenta solo se batte alpha */
+            score = (s16)(-search(dd, (s16)(-(alpha + 1)), (s16)-alpha,
+                                  (u8)(ply + 1)));
+            if (!stopFlag && score > alpha && score < beta)
+                score = (s16)(-search(dd, (s16)-beta, (s16)-alpha,
+                                      (u8)(ply + 1)));
+        }
         unmake_move(m);
         pinToken = svTok;
         inCheckFlag = chk;
@@ -1194,7 +1248,11 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
         if (score > best) best = score;
         if (best > alpha) alpha = best;
         if (alpha >= beta) {
-            if (!is_tactical(m)) {          /* killer: solo mosse tranquille */
+            if (!is_tactical(m)) {          /* killer e history: solo tranquille */
+                u8 pc2 = board[M_FROM(m)];
+                u16 h = (u16)(histTab[pc2][sq64[M_TO(m)]] +
+                              (int)(dd + 1) * (int)(dd + 1));
+                histTab[pc2][sq64[M_TO(m)]] = (u8)((h > 90) ? 90 : h);
                 killer[ply][1] = killer[ply][0];
                 killer[ply][0] = m;
             }

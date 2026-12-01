@@ -79,9 +79,9 @@ typedef unsigned long  u32;
  * (il massimo teorico con 9 donne e' 218, ma non si verifica mai).
  */
 #if defined(__CC65__)
-#define MAXPLY    10
+#define MAXPLY    12     /* 12 ply: servono a profondita' + estensione scacco */
 #define MAXMOVES  120
-#define MAXSEARCH 10
+#define MAXSEARCH 12
 #else
 #define MAXPLY    16
 #define MAXMOVES  256

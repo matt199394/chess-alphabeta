@@ -38,7 +38,8 @@ make clean
 
 The build links with the custom config `c64-chess.cfg` (derived from the
 default `c64.cfg`): it adds an `XRAM` memory region at `$9000-$BFFF` holding
-the `XSEG` segment with the search buffers (`moveBuf`/`scoreBuf`, 4800 B).
+the `XSEG` segment with the search buffers (`moveBuf`/`scoreBuf`) and the
+history table (`histTab`).
 Those buffers are zeroed explicitly in `init_engine()`, because the cc65
 startup only clears the standard `BSS` segment.
 
@@ -60,9 +61,9 @@ The game runs with the VIC-II in **bank 2** (`$8000-$BFFF`), selected by
 
 | Region | Address | Size | Notes |
 |---|---|---|---|
-| Program (code + RODATA + DATA) | `$0801` – `~$7581` | ~27.5 KB | BASIC stub, code, const tables (glyphs, font) |
-| BSS (static variables) | `~$7582` – `~$7A30` | ~1.2 KB | engine + UI state |
-| XSEG (engine arrays + history) | `$9000` – `~$B011` | ~8.2 KB | `moveBuf`/`scoreBuf`, zobrist tables, `keyHist`, `gameHist`; cleared/initialized in `init_engine()` |
+| Program (code + RODATA + DATA) | `$0801` – `~$797D` | ~28.5 KB | BASIC stub, code, const tables (glyphs, font) |
+| BSS (static variables) | `~$799A` – `~$7E6C` | ~1.2 KB | engine + UI state |
+| XSEG (engine arrays + history) | `$9000` – `~$B791` | ~9.9 KB | `moveBuf`/`scoreBuf`, zobrist tables, `keyHist`, `gameHist`, `histTab`; cleared/initialized in `init_engine()` |
 | Screen (video matrix) | `$8400` – `$87E7` | 1000 B | 40×25, `$D018` = `$13` |
 | Charset (custom) | `$8800` – `$8FFF` | 2048 B | text font + piece glyphs; the tail window `$8D80-$8E7F` stores the SAN history |
 | Color RAM | `$D800` – `$DBE7` | 1000 B | fixed hardware location |
@@ -132,7 +133,18 @@ moves with:
 
 - **MVV-LVA** — most valuable victim, least valuable attacker, for captures;
 - **killer moves** — quiet moves that caused a cutoff at the same depth;
+- **history heuristic** — quiet moves ranked by the cutoffs they caused, used
+  at depth >= 3 nodes;
 - **iterative deepening** — the best move of the previous depth is tried first.
+
+The search also uses:
+
+- **PVS** (principal variation search) — after the first move every move is
+  searched with a null window and only re-searched if it beats alpha;
+- **null-move pruning** (R=2) — pass the turn and search shallower; if the
+  score still fails high, the position is strong enough to cut. Guarded by
+  `npm > 1300` (no zugzwang in middlegames) and disabled in check;
+- **check extension** — a node in check searches one ply deeper.
 
 At the leaves it runs a **quiescence search** (captures/promotions only) so the
 static evaluation is not taken while the position is still "noisy".

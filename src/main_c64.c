@@ -1033,6 +1033,7 @@ static void menu_run(void)
     scr_puts(0, 2, "LEVEL", COLOR_WHITE);
     scr_puts(0, 9, "COLOR", COLOR_WHITE);
     scr_puts(0, 20, "JOY/CRSR FIRE", COLOR_WHITE);
+    scr_puts(0, 21, "Q:MENU", COLOR_WHITE);
     menu_draw(cur);
     for (;;) {
         if (kbhit()) {
@@ -1218,9 +1219,9 @@ int main(void)
 
         switch (level) {
             case 0:  depth = 1; nodeLimit = 0; quiesceMax = 0; thinkSeconds = 0; break;
-            case 1:  depth = 3; nodeLimit = 0; quiesceMax = 2; thinkSeconds = 5; break;
-            case 2:  depth = 4; nodeLimit = 0; quiesceMax = 4; thinkSeconds = 20; break;
-            default: depth = 5; nodeLimit = 0; quiesceMax = 4; thinkSeconds = 60; break;
+            case 1:  depth = 4; nodeLimit = 0; quiesceMax = 2; thinkSeconds = 8; break;
+            case 2:  depth = 6; nodeLimit = 0; quiesceMax = 4; thinkSeconds = 20; break;
+            default: depth = 8; nodeLimit = 0; quiesceMax = 6; thinkSeconds = 90; break;
         }
 
         new_game();

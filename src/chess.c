@@ -58,7 +58,14 @@ static u16 zCastle[16];
 static u16 zEp[8];
 static u16 zSide;
 static u8  sq64[128];
-static u8  pstIdx[2][128];
+
+/* indice nelle tabelle posizionali: per il bianco la traversa va
+   specchiata (indice = 56 - 8*traversa + colonna, cioe' XOR 0x38 sui
+   bit di traversa), per il nero coincide con sq64. Prima era una
+   tabella pstIdx[2][128] (256 byte di BSS): su C64 il BSS finiva
+   oltre $8400 e corrompeva lo schermo. */
+#define PSTIDX(c, sq) \
+    ((u8)((c) == BLACK ? sq64[sq] : (u8)(sq64[sq] ^ 0x38)))
 
 /* stato del re calcolato una volta per nodo */
 static u8 pinKind[128];       /* 0 = libero, 1 = colonna, 2 = traversa,
@@ -209,8 +216,6 @@ void init_engine(void)
             sq = (u8)((rank << 4) | file);
             q = (u8)((rank << 3) | file);
             sq64[sq] = q;
-            pstIdx[WHITE][sq] = (u8)(((7 - rank) << 3) | file);
-            pstIdx[BLACK][sq] = q;
         }
 }
 
@@ -534,7 +539,7 @@ static s16 pval(u8 p, u8 sq)
 {
     s16 v;
     if (!p) return 0;
-    v = (s16)(pieceVal[PT(p)] + pst_tab(PT(p))[pstIdx[PC(p)][sq]]);
+    v = (s16)(pieceVal[PT(p)] + pst_tab(PT(p))[PSTIDX(PC(p), sq)]);
     return (PC(p) == WHITE) ? v : (s16)(-v);
 }
 
@@ -874,8 +879,8 @@ s16 evaluate(void)
     v = evalWhite;
 
     if (npm <= 1300) {
-        iw = pstIdx[WHITE][kingSq[WHITE]];
-        ib = pstIdx[BLACK][kingSq[BLACK]];
+        iw = (u8)(sq64[kingSq[WHITE]] ^ 0x38);
+        ib = sq64[kingSq[BLACK]];
         v = (s16)(v + pstKingEnd[iw] - pstKing[iw]);
         v = (s16)(v - (pstKingEnd[ib] - pstKing[ib]));
     }

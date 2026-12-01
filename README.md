@@ -41,8 +41,8 @@ The game runs with the VIC-II in **bank 2** (`$8000-$BFFF`), selected by
 
 | Region | Address | Size | Notes |
 |---|---|---|---|
-| Program (code + RODATA + DATA) | `$0801` – `~$5ED9` | ~22 KB | BASIC stub, code, const tables (glyphs, font) |
-| BSS (static variables) | `~$5ED9` – `~$83C9` | ~9.4 KB | engine arrays + UI state |
+| Program (code + RODATA + DATA) | `$0801` – `~$5F77` | ~22 KB | BASIC stub, code, const tables (glyphs, font) |
+| BSS (static variables) | `~$5F94` – `~$8384` | ~9.2 KB | engine arrays + UI state |
 | Screen (video matrix) | `$8400` – `$87E7` | 1000 B | 40×25, `$D018` = `$13` |
 | Charset (custom) | `$8800` – `$8FFF` | 2048 B | text font + piece glyphs |
 | Color RAM | `$D800` – `$DBE7` | 1000 B | fixed hardware location |

@@ -347,20 +347,27 @@ static void tick_clocks(void)
 /* ------------------------------------------------------------------ */
 
 /* codice schermo della cella (cr,cc) della casa 3x3; 0xE0 = blocco casa.
-   Un solo set di glyph (da 0x76, corpo a bit 1, silhouette piena): il
-   colore del pezzo viene dalla color RAM della cella (nero/bianco) */
+   Design "Don's Gambit": il campo della casa e' a bit 1 (colorato dalla
+   color RAM con il colore della casa: la scacchiera resta visibile
+   attorno ai pezzi); i corpi sono scavati a bit 0 e prendono $D021
+   (nero): neri solidi da 0x40, bianchi a contorno da 0x76 */
 static u8 piece_code(u8 p, u8 cr, u8 cc)
 {
+    u8 base;
+
     if (!p) return 0xE0;                     /* casa vuota: tutto blocco */
 
-    return (u8)(118 + (u8)((PT(p) - 1) * 9) + (u8)(cr * 3 + cc));
+    base = (PC(p) == BLACK) ? 64 : 118;
+
+    return (u8)(base + (u8)((PT(p) - 1) * 9) + (u8)(cr * 3 + cc));
 }
 
 /* colore della casa: giallo = selezione o destinazione dell'ultima
    mossa, cyan = cursore joystick (l'evidenziazione vince su tutto);
-   poi il colore del pezzo (corpo a bit 1) e infine la scacchiera
-   grigia a basso contrasto per le case vuote */
-static u8 square_color(u8 sq, u8 p)
+   altrimenti la scacchiera grigia a basso contrasto per OGNI cella:
+   il campo dei glyph e' a bit 1, quindi l'alternanza si vede anche
+   attorno ai pezzi; i corpi (bit 0) prendono $D021 nero */
+static u8 square_color(u8 sq)
 {
     /* ultima mossa: giallo se l'ha fatta l'umano (o l'AI1 in AI vs AI),
        rosa se l'ha fatta l'AI (o l'AI2) */
@@ -370,13 +377,12 @@ static u8 square_color(u8 sq, u8 p)
     }
     if (sq == joyFrom) return COLOR_YELLOW;
     if (sq == joyCursor) return COLOR_CYAN;
-    if (p) return (PC(p) == WHITE) ? COLOR_WHITE : COLOR_BLACK;
     /* a1 scura: (traversa+colonna) pari -> scura, dispari -> chiara */
     return ((u8)((sq >> 4) + (sq & 7)) & 1) ? COLOR_GRAY3 : COLOR_GRAY1;
 }
 
-/* disegna una casa 3x3: corpo del pezzo colorato dalla color RAM su
-   fondo $D021 (grigio medio), case vuote a scacchi grigi */
+/* disegna una casa 3x3: campo colorato con il colore della casa
+   (scacchiera visibile anche sotto i pezzi), corpi scavati in $D021 */
 static void draw_square(u8 sq)
 {
     u8 r, f, x, y, cr, cc, p, col, code;
@@ -384,7 +390,7 @@ static void draw_square(u8 sq)
 
     p = board[sq];
     if (emptyBoard) p = 0;
-    col = square_color(sq, p);
+    col = square_color(sq);
     r = flip ? (u8)(sq >> 4) : (u8)(7 - (sq >> 4));
     f = flip ? (u8)(7 - (sq & 7)) : (u8)(sq & 7);
     x = (u8)(BOARD_X + 3 * f);
@@ -705,13 +711,14 @@ static void title_screen(void)
     scr_clear();
     scr_puts(15, 2, "CHESS 2026", COLOR_YELLOW);
 
-    /* bianchi in alto: back rank (righe 6-8) e pedoni (9-11); il corpo
-       del pezzo (bit 1) prende il colore della cella */
+    /* bianchi in alto: back rank (righe 6-8) e pedoni (9-11); il campo
+       della casa prende il colore della scacchiera */
     for (r = 0; r < 2; r++) {
         for (f = 0; f < 8; f++) {
             u8 p = (r == 0) ? MAKE_PIECE((u8)(backrank[f] + 1), WHITE)
                             : MAKE_PIECE(PAWN, WHITE);
-            title_square((u8)(x + 3 * f), (u8)(6 + 3 * r), p, COLOR_WHITE);
+            title_square((u8)(x + 3 * f), (u8)(6 + 3 * r), p,
+                         ((f + r) & 1) ? COLOR_GRAY3 : COLOR_GRAY1);
         }
     }
 
@@ -720,7 +727,8 @@ static void title_screen(void)
         for (f = 0; f < 8; f++) {
             u8 p = (r == 0) ? MAKE_PIECE(PAWN, BLACK)
                             : MAKE_PIECE((u8)(backrank[f] + 1), BLACK);
-            title_square((u8)(x + 3 * f), (u8)(15 + 3 * r), p, COLOR_BLACK);
+            title_square((u8)(x + 3 * f), (u8)(15 + 3 * r), p,
+                         ((f + r) & 1) ? COLOR_GRAY3 : COLOR_GRAY1);
         }
     }
 
@@ -1430,8 +1438,7 @@ int main(void)
     joyCursor = 0xFF; joyFrom = 0xFF;
 
     POKE(0xD020, COLOR_BLACK);               /* bordo */
-    POKE(0xD021, COLOR_GRAY2);               /* fondo: grigio medio, il
-                                                "piano" sotto i pezzi */
+    POKE(0xD021, COLOR_BLACK);               /* corpi dei pezzi (bit 0) */
 
     POKE(0xDD00, (u8)((PEEK(0xDD00) & 0xFC) | 0x01));  /* banca VIC 2 */
     POKE(0xD018, 0xF2);                      /* schermo $BC00, charset $8800 */

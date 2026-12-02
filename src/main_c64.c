@@ -101,6 +101,7 @@ static u16 gameHist[HIST_LEN];
 #define RANK_COL_L 13             /* etichetta traversa sinistra */
 #define RANK_COL_R 38             /* etichetta traversa destra */
 
+#define MAT_ROW    1              /* pannello: bilancio materiale (traversa 8) */
 #define TIME_YOU_ROW 2             /* pannello: cronometri CIA-TOD */
 #define TIME_AI_ROW  3
 #define NODI_ROW   4
@@ -656,8 +657,52 @@ static void set_level(u8 l)
     }
 }
 
+/* riga "mat" del pannello: bilancio materiale in unita' di pedone (P=1
+   N=3 B=3 R=5 Q=9: due alfieri = +6); mostra chi e' avanti e di quanto,
+   es "mat AI+1" (un pedone catturato dall'AI) o "mat AI1+6". Giallo =
+   avanti il bianco, rosa = avanti il nero, come l'ultima mossa. Il
+   conteggio scala le 64 case: i = riga*8+colonna -> casa 0x88. */
+static void show_material(void)
+{
+    static const u8 mv[7] = { 0, 1, 3, 3, 5, 9, 0 };
+    char lb[5];
+    u8 i, p, w, b, col, lw;
+    s16 d;
+
+    w = b = 0;
+    for (i = 0; i < 0x40; i++) {
+        p = board[(u8)(i + (i & 0x38))];
+        if (p) {
+            if (PC(p)) b = (u8)(b + mv[PT(p)]);
+            else       w = (u8)(w + mv[PT(p)]);
+        }
+    }
+    d = (s16)(w - b);
+
+    scr_blank(0, MAT_ROW, 12, COLOR_BLACK);
+    if (!d) {
+        scr_puts(0, MAT_ROW, "mat =", COLOR_GRAY2);
+        return;
+    }
+    lw = (d > 0);
+    col = lw ? COLOR_YELLOW : COLOR_LIGHTRED;
+    if (aiVsAi) {
+        lb[0] = 'A'; lb[1] = 'I'; lb[2] = lw ? '1' : '2';
+    } else if ((human == WHITE) == lw) {
+        lb[0] = 'Y'; lb[1] = 'O'; lb[2] = 'U';
+    } else {
+        lb[0] = 'A'; lb[1] = 'I'; lb[2] = ' ';
+    }
+    lb[3] = '+';
+    lb[4] = 0;
+    scr_puts(0, MAT_ROW, "mat ", COLOR_WHITE);
+    scr_puts(4, MAT_ROW, lb, col);
+    scr_unum(8, MAT_ROW, (unsigned int)(lw ? d : -d), col);
+}
+
 static void show_status(void)
 {
+    show_material();
     scr_puts(0, TIME_YOU_ROW, aiVsAi ? "AI1" : "YOU", COLOR_WHITE);
     scr_time(4, TIME_YOU_ROW, player_secs(), COLOR_WHITE);
     scr_puts(0, TIME_AI_ROW, aiVsAi ? "AI2" : "AI", COLOR_WHITE);

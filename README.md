@@ -20,6 +20,10 @@ build.
   is allowed only when king and rooks stand on their home squares.
 - Per-player chess clocks (CIA1 jiffy clock via cc65 `clock()`, 50 Hz PAL /
   60 Hz NTSC), shown in the side panel and updated live while you think.
+- Material balance line in the side panel (`mat`), in pawn units
+  (P=1 N=3 B=3 R=5 Q=9): it shows who is ahead and by how much, e.g.
+  `mat AI+1` (a captured pawn) or `mat AI1+6` (two captured bishops);
+  yellow = white ahead, pink = black ahead, `mat =` when level.
 - Move list in international algebraic notation (SAN), with disambiguation,
   `O-O`/`O-O-O`, `=Q`, `+`/`#`.
 - Undo of the last move pair with `u` (only the changed squares are

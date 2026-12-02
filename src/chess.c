@@ -10,6 +10,7 @@
  */
 
 #include "chess.h"
+#include "book.h"
 #include <string.h>
 #include <time.h>
 
@@ -25,7 +26,12 @@ u8  halfmove;
 u8  kingSq[2];
 u16 posKey;
 u8  gamePly;
-/* keyHist sta in XSEG (RAM a $9000-$BFFF, c64-chess.cfg) per tenere il
+/* stato del libro d'aperture: bookOn lo disattiva setup_custom_pos
+   (posizione non standard). Il limite di ply e' gamePly: parte da 0 in
+   new_game e si risincronizza da solo dopo l'undo (undo_pair riparte
+   da new_game e ripiazza la storia con commit_move) */
+static u8 bookOn;
+/* keyHist sta in XSEG (RAM a $9240-$BBE9, c64-chess.cfg) per tenere il
  * BSS sotto il charset a $8800; ogni voce e' scritta prima di essere
  * letta (reset_history() imposta keyHist[0]) */
 #pragma bss-name(push, "XSEG")
@@ -37,7 +43,7 @@ u8 (*pollAbort)(void) = 0;       /* callback di abort (vedi chess.h) */
 static u8  histPly;                       /* ply della ricerca in corso */
 
 /* I due buffer di ricerca (4800 byte) non stanno nel BSS sotto $8400:
-   stanno in XSEG, regione RAM a $9000-$BFFF (c64-chess.cfg). Il crt0
+   stanno in XSEG, regione RAM a $9240-$BBE9 (c64-chess.cfg). Il crt0
    non azzera XSEG: init_engine() li mette a zero esplicitamente. */
 #pragma bss-name(push, "XSEG")
 static u16 moveBuf[MAXPLY][MAXMOVES];
@@ -297,6 +303,7 @@ void new_game(void)
     refresh_eval();
     compute_key();
     reset_history();
+    bookOn = 1;
 }
 
 /* installa la posizione disegnata dall'editor (gia' in board[]) come
@@ -334,6 +341,7 @@ u8 setup_custom_pos(u8 stm)
     refresh_eval();
     compute_key();
     reset_history();
+    bookOn = 0;              /* posizione custom: il libro non si applica */
 
     if (attacked(kingSq[stm ^ 1], stm)) return 2;
     return 0;
@@ -947,6 +955,30 @@ static u16 hlBuf[MAXMOVES];
 static u16 pmList[MAXMOVES];
 #pragma bss-name(pop)
 
+/* mossa del libro per la posizione corrente (MOVE_NONE se fuori libro):
+   un solo passaggio con campionamento a serbatoio, cosi' le voci
+   ripetute nella tabella pesano di piu' e la scelta varia. La mossa e'
+   sempre verificata contro i legali: una collisione della chiave a 16
+   bit non puo' produrre mosse illegali. */
+u16 book_probe(void)
+{
+    u16 i, r, sel = MOVE_NONE;
+    u8 n, j, total = 0;
+
+    if (!bookOn || gamePly >= BOOK_MAXPLY) return MOVE_NONE;
+    n = legal_moves(pmList);
+    r = (u16)clock();
+    for (i = 0; i < bookCount; i++) {
+        if (bookTab[i].key != posKey) continue;
+        for (j = 0; j < n && pmList[j] != bookTab[i].move; j++);
+        if (j >= n) continue;
+        total++;
+        if ((u16)(r % total) == 0) sel = bookTab[i].move;
+    }
+    if (!total) bookOn = 0;
+    return sel;
+}
+
 u8 has_legal_moves(void)
 {
     return (u8)(legal_moves(hlBuf) != 0);
@@ -1284,7 +1316,10 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
             sc[i] = (s16)histTab[board[M_FROM(list[i])]][sq64[M_TO(list[i])]];
     }
     for (i = 0; i < n; i++) {
+        u8 quiet, red;
+
         m = pick(list, sc, ord, i);
+        quiet = (u8)(!is_tactical(m));  /* prima di make: legge board[] */
         if (chk) {
             if (!push_legal(m)) continue;
         } else {
@@ -1297,9 +1332,13 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
             /* prima mossa legale: finestra completa */
             score = (s16)(-search(dd, (s16)-beta, (s16)-alpha, (u8)(ply + 1)));
         } else {
-            /* PVS: finestra nulla, ritenta solo se batte alpha */
-            score = (s16)(-search(dd, (s16)(-(alpha + 1)), (s16)-alpha,
-                                  (u8)(ply + 1)));
+            /* LMR: le tranquille oltre la quarta, fuori scacco, si cercano
+               ridotte di 1 ply. Se la riduzione smentisce (score > alpha) la
+               re-search PVS sotto riparte comunque a profondita' piena. */
+            red = (u8)(quiet && !chk && depth >= 3 && i >= 3 && i >= kq);
+            score = (s16)(-search((s8)(dd - red), (s16)(-(alpha + 1)),
+                                  (s16)-alpha, (u8)(ply + 1)));
+            /* PVS: re-search a finestra completa solo se batte alpha */
             if (!stopFlag && score > alpha && score < beta)
                 score = (s16)(-search(dd, (s16)-beta, (s16)-alpha,
                                       (u8)(ply + 1)));
@@ -1311,7 +1350,7 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
         if (score > best) best = score;
         if (best > alpha) alpha = best;
         if (alpha >= beta) {
-            if (!is_tactical(m)) {          /* killer e history: solo tranquille */
+            if (quiet) {                    /* killer e history: solo tranquille */
                 u8 pc2 = board[M_FROM(m)];
                 u16 h = (u16)(histTab[pc2][sq64[M_TO(m)]] +
                               (int)(dd + 1) * (int)(dd + 1));
@@ -1339,10 +1378,6 @@ u16 think(u8 maxDepth, u32 maxNodes, s16 *score)
     nodes = 0;
     thinkDepth = 0;
     stopFlag = 0;
-    for (i = 0; i < MAXPLY; i++) {
-        killer[i][0] = 0;
-        killer[i][1] = 0;
-    }
     nodeLimit = (maxNodes == 0) ? 0xFFFFFFFFUL : maxNodes;
     deadlineTicks = 0;
     if (thinkSeconds)
@@ -1358,13 +1393,25 @@ u16 think(u8 maxDepth, u32 maxNodes, s16 *score)
     *score = 0;
 
     for (d = 1; d <= maxDepth; d++) {
+        u8 first = 1;
+
         alpha = -EVAL_INF;
         best = -EVAL_INF;
         for (i = 0; i < n; i++) {
             m = pick_root(rootList, rootSc, n, i, prevBest);
             if (pollAbort && pollAbort()) { histPly = 0; return THINK_ABORT; }
             if (!push_move(m)) continue;
-            s = (s16)(-search((s8)(d - 1), (s16)-EVAL_INF, (s16)-alpha, 1));
+            if (first) {
+                first = 0;
+                s = (s16)(-search((s8)(d - 1), (s16)-EVAL_INF, (s16)-alpha, 1));
+            } else {
+                /* PVS alla radice: finestra nulla, ritenta se batte alpha */
+                s = (s16)(-search((s8)(d - 1), (s16)(-(alpha + 1)),
+                                  (s16)-alpha, 1));
+                if (!stopFlag && s > alpha)
+                    s = (s16)(-search((s8)(d - 1), (s16)-EVAL_INF,
+                                      (s16)-alpha, 1));
+            }
             pop_move(m);
             if (stopFlag) break;
             if (s > best) { best = s; bestMove = m; }

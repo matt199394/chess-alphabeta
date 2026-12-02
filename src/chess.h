@@ -88,7 +88,7 @@ typedef unsigned long  u32;
 #define MAXSEARCH 16
 #endif
 
-#define MAXKEYS 144   /* la compattazione tiene comunque le ultime 64 posizioni */
+#define MAXKEYS 128   /* la compattazione tiene comunque le ultime 64 posizioni */
 
 /* stato della posizione (accessibile: serve a FEN/perft) */
 extern u8  board[128];

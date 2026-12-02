@@ -27,6 +27,11 @@ build.
   is thinking.
 - Last-move highlight: yellow for the player's move, pink for the
   computer's; in AI vs. AI games yellow = AI 1 (white), pink = AI 2 (black).
+- **Opening book**: the first moves come instantly from a small book (126
+  positions / 14 opening lines) generated offline with the same engine, so the
+  Zobrist keys are identical by construction. Every book move is validated
+  against the legal move list before being played; out of the book the engine
+  falls back to the normal search.
 - Input by keyboard (`e2e4`) or joystick (port 2, fallback port 1).
 - SID sound effects (as in esp32chess `chessui`): "tock" per move (heavier
   thud on captures), double beep on check, descending jingle at game over,
@@ -44,12 +49,29 @@ make clean
 ```
 
 The build links with the custom config `c64-chess.cfg` (derived from the
-default `c64.cfg`): it adds an `XRAM` memory region at `$9000-$BBFF` holding
-the `XSEG` segment with the search buffers (`moveBuf`/`scoreBuf`) and the
-history table (`histTab`), and a `CHARMEM` region at `$8800-$8FFF` holding the
-`CHARDAT` segment: the complete charset image (`src/charset_img.h`) is loaded
-directly from the PRG file, so nothing is copied at runtime. `MAIN` uses
-`fill = yes` to keep the PRG a linear image up to `$8800`.
+default `c64.cfg`): it adds a `BOOKRAM` region at `$9000-$923F` holding the
+opening book (`BOOK` segment, generated), an `XRAM2` region at `$9240-$BBFF`
+holding the `XSEG` segment with the search buffers (`moveBuf`/`scoreBuf`) and
+the history table (`histTab`), and a `CHARMEM` region at `$8800-$8FFF` holding
+the `CHARDAT` segment: the complete charset image (`src/charset_img.h`) is
+loaded directly from the PRG file, so nothing is copied at runtime. `MAIN`
+uses `fill = yes` to keep the PRG a linear image up to `$8800`.
+
+The C software stack does not sit under the program: the custom startup
+`src/crt0-chess.s` (a one-line change from cc65's `crt0.s`) places it at
+`__CSTACK_TOP__` = `$C000`, the free RAM below the I/O area, so the program
+may use the whole space up to `$8800`.
+
+To regenerate the opening book after editing `tools/book_lines.txt` (coordinate
+notation, castling as the king move, one line per variation), run on a PC:
+
+```
+gcc -O2 -Isrc tools/mkbook.c src/chess.c -o /tmp/mkbook
+/tmp/mkbook < tools/book_lines.txt > src/book.c
+```
+
+The Zobrist keys use the deterministic LCG of `init_engine()`, so the table
+generated on the PC matches the C64 byte for byte.
 
 Run in VICE:
 
@@ -69,9 +91,10 @@ The game runs with the VIC-II in **bank 2** (`$8000-$BFFF`), selected by
 
 | Region | Address | Size | Notes |
 |---|---|---|---|
-| Program (code + RODATA + DATA) | `$0801` – `$846C` | ~31.6 KB | BASIC stub, code, const tables |
-| BSS (static variables) | `$8489` – `$8525` | ~157 B | engine + UI state |
-| XSEG (engine arrays + history) | `$9000` – `$BAC9` | ~10.7 KB | `moveBuf`/`scoreBuf`, `undos`, zobrist tables, `keyHist`, `gameHist`, `histTab`, `board`, pin/killer tables; cleared/initialized in `init_engine()` |
+| Program (code + RODATA + DATA) | `$0801` – `$875E` | ~32 KB | BASIC stub, code, const tables |
+| BSS (static variables) | `$875F` – `$87FC` | ~158 B | engine + UI state (reuses the ONCE segment) |
+| Opening book | `$9000` – `$91F9` | 504 B | `BOOK` segment, loaded from the PRG (`BOOKRAM` region) |
+| XSEG (engine arrays + history) | `$9240` – `$BBE9` | ~10.7 KB | `moveBuf`/`scoreBuf`, `undos`, zobrist tables, `keyHist`, `gameHist`, `histTab`, `board`, pin/killer tables; cleared/initialized in `init_engine()` |
 | Charset (custom) | `$8800` – `$8FFF` | 2048 B | loaded from the PRG (`CHARDAT` segment); the tail window `$8D80-$8E7F` stores the SAN history |
 | Screen (video matrix) | `$BC00` – `$BFFF` | 1000 B | 40×25, `$D018` = `$F2` |
 | Color RAM | `$D800` – `$DBE7` | 1000 B | fixed hardware location |
@@ -85,13 +108,14 @@ not your RAM). Therefore:
 - the charset **must** live in `$8000-$8FFF` (it sits at `$8800`);
 - program code, RODATA, DATA and BSS **must stay below `$8800`**, or they
   overwrite the charset (the linker config `c64-chess.cfg` enforces this by
-  bounding the `MAIN` and `BSS` regions at `$8800`);
+  bounding the `MAIN` and `BSS` regions at `$8800`); the C stack is not part
+  of this budget — `src/crt0-chess.s` puts it at `$C000`;
 - the screen sits at `$BC00`, the top of bank 2 — the VIC reads RAM there in
   bank 2, and `$A000-$BFFF` is RAM for the CPU once BASIC is switched off.
 
 The engine arrays (search buffers, zobrist tables, `keyHist`, full game
 history, `board`) break the charset rule for the *CPU only*: they live in
-`XSEG` at `$9000-$BBFF`, RAM the VIC never fetches (it only reads the screen
+`XSEG` at `$9240-$BBE9`, RAM the VIC never fetches (it only reads the screen
 and the charset). The cc65 startup already switches the BASIC ROM off
 (`$01 = ...110`), so the CPU always sees RAM there. The BSS is placed right
 after the code, so **every added function/variable pushes the BSS up**. After
@@ -153,12 +177,16 @@ moves with:
 
 The search also uses:
 
-- **PVS** (principal variation search) — after the first move every move is
-  searched with a null window and only re-searched if it beats alpha;
+- **PVS** (principal variation search), at internal nodes and at the root —
+  after the first move every move is searched with a null window and only
+  re-searched if it beats alpha;
 - **null-move pruning** (R=2) — pass the turn and search shallower; if the
   score still fails high, the position is strong enough to cut. Guarded by
   `npm > 1300` (no zugzwang in middlegames) and disabled in check;
-- **check extension** — a node in check searches one ply deeper.
+- **check extension** — a node in check searches one ply deeper;
+- **LMR (late move reductions)** — quiet moves tried after the first few, out
+  of check, are searched one ply shallower; if the reduction is refuted
+  (`score > alpha`) the PVS re-search below runs at full depth anyway.
 
 At the leaves it runs a **quiescence search** (captures/promotions only) so the
 static evaluation is not taken while the position is still "noisy".

@@ -11,6 +11,7 @@
 #include <time.h>
 
 #include "chess.h"
+#include "book.h"
 #include "charset_img.h"
 
 static u8 flip;
@@ -33,12 +34,12 @@ static u32 aiTicks;
 /* cronologia per l'elenco e l'undo: ultime HIST_MAX semimosse, coppie
  * allineate (lo scarto avviene a due a due) */
 #define HIST_MAX 22
-#define HIST_LEN 384               /* semimosse conservate per l'undo */
+#define HIST_LEN 256               /* semimosse conservate per l'undo (128 mosse) */
 static u16 histBase;              /* semimosse scartate dall'inizio partita */
 static u8  histN;
 static u16 histLen;               /* semimosse totali della partita */
 
-/* storia completa della partita, in XSEG (RAM a $9000-$BFFF, vedi
+/* storia completa della partita, in XSEG (RAM a $9240-$BBE9, vedi
  * c64-chess.cfg): la finestra del display tiene solo le ultime HIST_MAX
  * semimosse, ma l'undo deve poter rigiocare da posizione iniziale anche
  * a partita lunga */
@@ -501,7 +502,7 @@ static void win_push(u16 m, const char *san)
 }
 
 /* storico completo (per l'undo): oltre HIST_LEN semimosse l'undo copre
- * solo le ultime HIST_LEN (partite oltre 192 mosse: caso teorico) */
+ * solo le ultime HIST_LEN (partite oltre 128 mosse: caso teorico) */
 static void hist_push(u16 m, const char *san)
 {
     if (histLen < HIST_LEN) gameHist[histLen++] = m;
@@ -1345,6 +1346,14 @@ static u8 game_loop(void)
             if (m == UNDO_REQ) { undo_pair(); continue; }
             apply_move(m);
         } else {
+            /* libro d'aperture: mossa immediata, senza ricerca */
+            m = book_probe();
+            if (m != MOVE_NONE) {
+                aiScore = 0;
+                aiTicks = 0;
+                apply_move(m);
+                continue;
+            }
             scr_puts(0, PROMPT_ROW, "thinking...", COLOR_WHITE);
             if (aiVsAi)
                 set_level((u8)(side == WHITE ? ai1Level : ai2Level));

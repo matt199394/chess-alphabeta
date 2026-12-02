@@ -8,7 +8,10 @@ build.
 ## Features
 
 - 3×3-character board (24×24) with custom-drawn pieces in a relocated charset.
-- Human vs. computer and AI vs. AI, 4 difficulty levels per player (time-limited).
+- Human vs. computer and AI vs. AI. Strength is chosen as a selectable
+  **think time** (5s, 10s, 30s, 1m, >1m = unlimited search to full depth),
+  the same for every setting: maximum depth (8 ply) and full quiescence
+  always; only the clock changes. Per-player choice in the AI vs. AI menu.
 - Cursor menu (joystick or CRSR keys, FIRE/RETURN/SPACE to confirm) to choose
   level and color, plus a full-screen **AI VS AI** submenu that picks the
   strength of each engine separately (AI 1 = white, AI 2 = black).

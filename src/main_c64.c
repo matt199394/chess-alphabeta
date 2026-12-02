@@ -69,8 +69,8 @@ static struct {
 #define lastShown   ui.s_lastShown
 #define segWho      ui.s_segWho
 
-static u8 ai1Level = 2;           /* livello AI 1 (bianco) */
-static u8 ai2Level = 2;           /* livello AI 2 (nero) */
+static u8 ai1Level = 2;           /* tempo AI 1 (bianco): 30 SEC */
+static u8 ai2Level = 2;           /* tempo AI 2 (nero): 30 SEC */
 static u8 humanSel = WHITE;       /* colore umano scelto nel menu (PLAY lo ripristina dopo una partita AI vs AI) */
 
 /* cronologia per l'elenco e l'undo: ultime HIST_MAX semimosse, coppie
@@ -632,14 +632,19 @@ static void apply_move(u16 m)
     if (epCapSq != 0xFF) draw_square(epCapSq);
 }
 
-/* parametri di ricerca per livello (0 easy .. 3 strong) */
+/* parametri di ricerca per voce di menu: la forza la decide solo il
+   tempo di riflessione (5/10/30/60 s), la capacita' di calcolo e'
+   sempre la massima (profondita' 8 + quiescenza piena). 0 = nessun
+   limite (">1 MIN"): la ricerca va avanti fino a profondita' 8 finita */
 static void set_level(u8 l)
 {
+    depth = 8; nodeLimit = 0; quiesceMax = 6;
     switch (l) {
-        case 0:  depth = 1; nodeLimit = 0; quiesceMax = 0; thinkSeconds = 0; break;
-        case 1:  depth = 4; nodeLimit = 0; quiesceMax = 2; thinkSeconds = 8; break;
-        case 2:  depth = 6; nodeLimit = 0; quiesceMax = 4; thinkSeconds = 20; break;
-        default: depth = 8; nodeLimit = 0; quiesceMax = 6; thinkSeconds = 90; break;
+        case 0:  thinkSeconds = 5;  break;
+        case 1:  thinkSeconds = 10; break;
+        case 2:  thinkSeconds = 30; break;
+        case 3:  thinkSeconds = 60; break;
+        default: thinkSeconds = 0;  break;
     }
 }
 
@@ -832,7 +837,7 @@ static void help_screen(void)
 
     scr_puts(2, 10, "MODES", COLOR_WHITE);
     scr_puts(2, 11, "HUMAN VS AI : PICK COLOR", COLOR_LIGHTGREEN);
-    scr_puts(2, 12, "AI VS AI    : TWO LEVELS", COLOR_LIGHTGREEN);
+    scr_puts(2, 12, "AI VS AI    : TWO TIMES", COLOR_LIGHTGREEN);
     scr_puts(2, 13, "CUSTOM      : SET POSITION", COLOR_LIGHTGREEN);
 
     scr_puts(2, 15, "ENGINE", COLOR_WHITE);
@@ -840,7 +845,7 @@ static void help_screen(void)
     scr_puts(2, 17, "NULL MOVE, CHECK EXT", COLOR_LIGHTGREEN);
     scr_puts(2, 18, "KILLER + HISTORY", COLOR_LIGHTGREEN);
     scr_puts(2, 19, "QUIESCENCE, DEPTH 1-8", COLOR_LIGHTGREEN);
-    scr_puts(2, 20, "EASY MEDIUM HARD STRONG", COLOR_LIGHTGREEN);
+    scr_puts(2, 20, "TIME: 5S 10S 30S 1M >1M", COLOR_LIGHTGREEN);
 
     scr_puts(13, 22, "PRESS ANY KEY", COLOR_WHITE);
     cgetc();
@@ -1032,15 +1037,16 @@ static void put_item(u8 y, u8 selected, const char *txt, u8 color)
     }
 }
 
-static const char *const lvName[4] = { "EASY", "MEDIUM", "HARD", "STRONG" };
+static const char *const lvName[5] =
+    { "5 SEC", "10 SEC", "30 SEC", "1 MIN", ">1 MIN" };
 
 /* le voci gia' scelte sono in giallo, la voce sotto il cursore ha la
- * freccia; su/giu' ricircolano sugli 11 elementi (4 livelli, 2 colori,
+ * freccia; su/giu' ricircolano sui 12 elementi (5 tempi, 2 colori,
  * PLAY, AI VS AI, CUSTOM, CREDITS, HELP) */
 static void menu_draw(u8 cur)
 {
     u8 i;
-    for (i = 0; i < 4; i++)
+    for (i = 0; i < 5; i++)
         put_item((u8)(4 + i), (u8)(i == cur), lvName[i],
                  (u8)(level == i ? COLOR_YELLOW : COLOR_WHITE));
     put_item(11, (u8)(cur == 4), "WHITE",
@@ -1057,7 +1063,7 @@ static void menu_draw(u8 cur)
 /* intestazioni del pannello menu (menu_run e ritorno dai credits) */
 static void menu_headers(void)
 {
-    scr_puts(0, 2, "LEVEL", COLOR_WHITE);
+    scr_puts(0, 2, "TIME", COLOR_WHITE);
     scr_puts(0, 9, "COLOR", COLOR_WHITE);
     scr_puts(0, 21, "JOY/CRSR FIRE", COLOR_WHITE);
     scr_puts(0, 22, "Q:MENU", COLOR_WHITE);
@@ -1077,13 +1083,13 @@ static void menu_redraw(u8 cur)
 static void ai_menu_draw(u8 cur)
 {
     u8 i;
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < 5; i++) {
         put_item((u8)(6 + i), (u8)(i == cur), lvName[i],
                  (u8)(ai1Level == i ? COLOR_YELLOW : COLOR_WHITE));
-        put_item((u8)(12 + i), (u8)(i + 4 == cur), lvName[i],
+        put_item((u8)(12 + i), (u8)(i + 5 == cur), lvName[i],
                  (u8)(ai2Level == i ? COLOR_YELLOW : COLOR_WHITE));
     }
-    put_item(17, (u8)(cur == 8), "START", COLOR_WHITE);
+    put_item(18, (u8)(cur == 10), "START", COLOR_WHITE);
 }
 
 static u8 ai_menu(void)
@@ -1112,14 +1118,14 @@ static u8 ai_menu(void)
             if (!e) continue;
         }
         if (e & JB_FIRE) {
-            if (cur < 4) ai1Level = cur;
-            else if (cur < 8) ai2Level = (u8)(cur - 4);
+            if (cur < 5) ai1Level = cur;
+            else if (cur < 10) ai2Level = (u8)(cur - 5);
             else return 1;
             sfx_move(0);
             ai_menu_draw(cur);
             continue;
         }
-        cur = (e & JB_UP) ? (u8)((cur + 8) % 9) : (u8)((cur + 1) % 9);
+        cur = (e & JB_UP) ? (u8)((cur + 10) % 11) : (u8)((cur + 1) % 11);
         sfx_menu();
         ai_menu_draw(cur);
     }
@@ -1287,7 +1293,7 @@ static void menu_run(void)
             if (!e) continue;
         }
         if (e & JB_FIRE) {
-            if (cur < 4) level = cur;
+            if (cur < 5) level = cur;
             else if (cur == 4) human = humanSel = WHITE;
             else if (cur == 5) human = humanSel = BLACK;
             else if (cur == 6) {
@@ -1337,7 +1343,7 @@ static void menu_run(void)
             menu_draw(cur);
             continue;
         }
-        cur = (e & JB_UP) ? (u8)((cur + 10) % 11) : (u8)((cur + 1) % 11);
+        cur = (e & JB_UP) ? (u8)((cur + 11) % 12) : (u8)((cur + 1) % 12);
         sfx_menu();
         menu_draw(cur);
     }

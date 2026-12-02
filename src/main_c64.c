@@ -101,12 +101,11 @@ static u16 gameHist[HIST_LEN];
 #define RANK_COL_L 13             /* etichetta traversa sinistra */
 #define RANK_COL_R 38             /* etichetta traversa destra */
 
-#define MAT_ROW    1              /* pannello: bilancio materiale (traversa 8) */
 #define TIME_YOU_ROW 2             /* pannello: cronometri CIA-TOD */
 #define TIME_AI_ROW  3
-#define NODI_ROW   4
-#define VAL_ROW    5
-#define DEPTH_ROW  6
+#define MAT_YOU_ROW 4              /* pannello: bilancio materiale */
+#define MAT_AI_ROW  5
+#define MAT_BAL_ROW 6
 #define CHECK_ROW  7
 #define HIST_HEAD  8               /* intestazione elenco mosse */
 #define HIST_COLROW 9              /* testate delle due colonne */
@@ -160,20 +159,6 @@ static void scr_puts(u8 x, u8 y, const char *s, u8 color)
         x++;
         s++;
     }
-}
-
-static void scr_unum(u8 x, u8 y, unsigned int v, u8 color)
-{
-    char b[8];
-    utoa(v, b, 10);
-    scr_puts(x, y, b, color);
-}
-
-static void scr_snum(u8 x, u8 y, s16 v, u8 color)
-{
-    char b[8];
-    itoa(v, b, 10);
-    scr_puts(x, y, b, color);
 }
 
 static void scr_blank(u8 x, u8 y, u8 n, u8 color)
@@ -657,70 +642,87 @@ static void set_level(u8 l)
     }
 }
 
-/* riga "mat" del pannello: bilancio materiale in unita' di pedone (P=1
-   N=3 B=3 R=5 Q=9: due alfieri = +6); mostra chi e' avanti e di quanto,
-   es "mat AI+1" (un pedone catturato dall'AI) o "mat AI1+6". Giallo =
-   avanti il bianco, rosa = avanti il nero, come l'ultima mossa. Il
-   conteggio scala le 64 case: i = riga*8+colonna -> casa 0x88. */
+/* scratch del bilancio materiale in XSEG (non azzerato: show_material
+   lo riempie sempre prima di usarlo). Variabili statiche e non locali:
+   cc65 mette le locali sullo stack software e ogni accesso costa molto
+   codice, qui non serve rientranza. */
+#pragma bss-name(push, "XSEG")
+static u8  matRem[2][7];     /* pezzi rimasti per colore/tipo */
+static char matBuf[13];
+static u8  matCap[2];
+static u8  matSq, matSide, matT, matK, matN, matX;
+static s8  matD;             /* pini - matRem: negativo dopo promozioni */
+#pragma bss-name(pop)
+
+/* bilancio materiale (righe 4-6 del pannello): per ogni lato le lettere
+   dei pezzi catturati (P N B R Q); sotto, "bal" con il saldo in punti
+   (P=1, N/B=3, R=5, Q=9) della riga superiore (YOU/AI1). Le etichette
+   seguono i cronometri. */
 static void show_material(void)
 {
-    static const u8 mv[7] = { 0, 1, 3, 3, 5, 9, 0 };
-    char lb[5];
-    u8 i, p, w, b, col, lw;
-    s16 d;
+    static const char pch[5] = { 'P', 'N', 'B', 'R', 'Q' };
+    static const u8  pval[5] = { 1, 3, 3, 5, 9 };
+    static const u8  pini[5] = { 8, 2, 2, 2, 1 };
+    u8 colTop, colBot, p;
 
-    w = b = 0;
-    for (i = 0; i < 0x40; i++) {
-        p = board[(u8)(i + (i & 0x38))];
-        if (p) {
-            if (PC(p)) b = (u8)(b + mv[PT(p)]);
-            else       w = (u8)(w + mv[PT(p)]);
+    memset(matRem, 0, sizeof matRem);
+    for (matSq = 0; matSq < 128; matSq++) {
+        if (matSq & 0x88) { matSq += 7; continue; }
+        p = board[matSq];
+        if (p) matRem[PC(p)][PT(p)]++;
+    }
+
+    colTop = aiVsAi ? WHITE : human;
+    colBot = (u8)(1 - colTop);
+    matCap[0] = matCap[1] = 0;
+    for (matT = 0; matT < 5; matT++) {
+        for (matSide = 0; matSide < 2; matSide++) {
+            /* matSide=0: catturate dal lato in alto (mancano a colBot) */
+            matD = (s8)(pini[matT] - matRem[matSide ? colTop : colBot][matT]);
+            if (matD > 0)
+                matCap[matSide] = (u8)(matCap[matSide] + (u8)(matD * pval[matT]));
         }
     }
-    d = (s16)(w - b);
 
-    scr_blank(0, MAT_ROW, 12, COLOR_BLACK);
-    if (!d) {
-        scr_puts(0, MAT_ROW, "mat =", COLOR_GRAY2);
-        return;
+    for (matSide = 0; matSide < 2; matSide++) {
+        const char *lab;
+        u8 capCol;
+        if (matSide) { lab = aiVsAi ? "AI2" : "AI"; capCol = colTop; }
+        else         { lab = aiVsAi ? "AI1" : "YOU"; capCol = colBot; }
+        matX = 0;
+        while ((matBuf[matX] = lab[matX]) != 0) matX++;
+        matBuf[matX++] = ':';
+        for (matT = 0; matT < 5; matT++) {
+            matD = (s8)(pini[matT] - matRem[capCol][matT]);
+            matN = matD > 0 ? (u8)matD : 0;
+            for (matK = 0; matK < matN && matX < 12; matK++)
+                matBuf[matX++] = pch[matT];
+        }
+        while (matX < 12) matBuf[matX++] = ' ';   /* pad, niente scr_blank */
+        matBuf[matX] = 0;
+        scr_puts(0, (u8)(MAT_YOU_ROW + matSide), matBuf,
+                 matSide ? COLOR_LIGHTRED : COLOR_YELLOW);
     }
-    lw = (d > 0);
-    col = lw ? COLOR_YELLOW : COLOR_LIGHTRED;
-    if (aiVsAi) {
-        lb[0] = 'A'; lb[1] = 'I'; lb[2] = lw ? '1' : '2';
-    } else if ((human == WHITE) == lw) {
-        lb[0] = 'Y'; lb[1] = 'O'; lb[2] = 'U';
-    } else {
-        lb[0] = 'A'; lb[1] = 'I'; lb[2] = ' ';
-    }
-    lb[3] = '+';
-    lb[4] = 0;
-    scr_puts(0, MAT_ROW, "mat ", COLOR_WHITE);
-    scr_puts(4, MAT_ROW, lb, col);
-    scr_unum(8, MAT_ROW, (unsigned int)(lw ? d : -d), col);
+
+    matK = (u8)(matCap[0] >= matCap[1]
+                ? matCap[0] - matCap[1] : matCap[1] - matCap[0]);
+    matBuf[0] = 'b'; matBuf[1] = 'a'; matBuf[2] = 'l'; matBuf[3] = ' ';
+    matBuf[4] = matCap[0] >= matCap[1] ? '+' : '-';
+    matBuf[5] = (char)('0' + matK / 10);
+    matBuf[6] = (char)('0' + matK % 10);
+    matBuf[7] = 0;
+    scr_puts(0, MAT_BAL_ROW, matBuf, COLOR_WHITE);
 }
 
 static void show_status(void)
 {
-    show_material();
     scr_puts(0, TIME_YOU_ROW, aiVsAi ? "AI1" : "YOU", COLOR_WHITE);
     scr_time(4, TIME_YOU_ROW, player_secs(), COLOR_WHITE);
     scr_puts(0, TIME_AI_ROW, aiVsAi ? "AI2" : "AI", COLOR_WHITE);
     scr_time(4, TIME_AI_ROW, ai_secs(), COLOR_WHITE);
     lastShown = player_secs();
 
-    scr_puts(0, NODI_ROW, "nodes", COLOR_WHITE);
-    scr_unum(6, NODI_ROW, (unsigned int)(nodes / 1000UL), COLOR_WHITE);
-    scr_puts(9, NODI_ROW, "k", COLOR_WHITE);
-
-    scr_puts(0, VAL_ROW, "val", COLOR_WHITE);
-    scr_snum(4, VAL_ROW, aiScore, COLOR_WHITE);
-
-    scr_puts(0, DEPTH_ROW, "d", COLOR_WHITE);
-    scr_unum(1, DEPTH_ROW, (unsigned int)thinkDepth, COLOR_WHITE);
-    scr_puts(3, DEPTH_ROW, "t", COLOR_WHITE);
-    scr_unum(4, DEPTH_ROW, (unsigned int)(aiTicks / 60UL), COLOR_WHITE);
-    scr_puts(7, DEPTH_ROW, "s", COLOR_WHITE);
+    show_material();
 
     show_history();
 }
@@ -1487,6 +1489,9 @@ int main(void)
 
     POKE(0xDD00, (u8)((PEEK(0xDD00) & 0xFC) | 0x01));  /* banca VIC 2 */
     POKE(0xD018, 0xF2);                      /* schermo $BC00, charset $8800 */
+    /* glyph casa vuota (0xE0): otto byte a 0xFF a $8F00, fuori dall'
+       immagine CHARDAT che si ferma a glyph 207 ($8E7F) */
+    memset((void *)0x8F00, 0xFF, 8);
 
     init_engine();
     pollAbort = menu_check;

@@ -19,6 +19,11 @@
 #pragma bss-name(push, "XSEG")
 u8  board[128];
 #pragma bss-name(pop)
+/* Le variabili di stato piccole stanno nel segmento BSS (RAM a $8E80,
+ * c64-chess.cfg, coda libera del charset: i glyph 208-255 sono
+ * inutilizzati), azzerato dal crt0 come sempre; new_game()/think()
+ * inizializzano comunque ciascuna variabile prima dell'uso. */
+#pragma bss-name(push, "BSS")
 u8  side;
 u8  castle;
 s8  epSq;
@@ -26,21 +31,28 @@ u8  halfmove;
 u8  kingSq[2];
 u16 posKey;
 u8  gamePly;
+u32 nodes;
 /* stato del libro d'aperture: bookOn lo disattiva setup_custom_pos
    (posizione non standard). Il limite di ply e' gamePly: parte da 0 in
    new_game e si risincronizza da solo dopo l'undo (undo_pair riparte
    da new_game e ripiazza la storia con commit_move) */
 static u8 bookOn;
+static u8  histPly;                       /* ply della ricerca in corso */
+static s16 evalWhite;
+static s16 npm;          /* materiale non-pedone totale: serve per il finale */
+static u8  pinToken;           /* token del nodo corrente */
+static u8  inCheckFlag;
+/* pollAbort nel BSS (azzerato = nessuna callback, stessa semantica):
+   risparmia i 2 byte di DATA, preziosi sotto $8800 */
+u8 (*pollAbort)(void);
+#pragma bss-name(pop)
+
 /* keyHist sta in XSEG (RAM a $9240-$BBE9, c64-chess.cfg) per tenere il
  * BSS sotto il charset a $8800; ogni voce e' scritta prima di essere
  * letta (reset_history() imposta keyHist[0]) */
 #pragma bss-name(push, "XSEG")
 u16 keyHist[MAXKEYS];
 #pragma bss-name(pop)
-u32 nodes;
-u8 (*pollAbort)(void) = 0;       /* callback di abort (vedi chess.h) */
-
-static u8  histPly;                       /* ply della ricerca in corso */
 
 /* I due buffer di ricerca (4800 byte) non stanno nel BSS sotto $8400:
    stanno in XSEG, regione RAM a $9240-$BBE9 (c64-chess.cfg). Il crt0
@@ -69,11 +81,6 @@ typedef struct {
 #pragma bss-name(push, "XSEG")
 static Undo undos[MAXSEARCH];
 #pragma bss-name(pop)
-
-/* materiale + tabelle posizionali, mantenuto in modo incrementale
-   (dal punto di vista del bianco). Azzera il costo della evaluate(). */
-static s16 evalWhite;
-static s16 npm;          /* materiale non-pedone totale: serve per il finale */
 
 /* ------------------------------------------------------------------ */
 /* tabelle                                                             */
@@ -108,8 +115,6 @@ static u8 pinKind[128];       /* 0 = libero, 1 = colonna, 2 = traversa,
                                  3 = diagonale \\, 4 = diagonale / */
 static u8 pinStamp[128];      /* token del nodo che ha scritto pinKind */
 #pragma bss-name(pop)
-static u8 pinToken;           /* token del nodo corrente */
-static u8 inCheckFlag;
 
 static const s16 pieceVal[7] = { 0, 100, 320, 330, 500, 900, 0 };
 
@@ -430,7 +435,9 @@ u8 in_check(void)
 /* NB: su cc65 le locali finiscono sullo stack software e ogni accesso
    diventa un (sp),y: per le funzioni calde conviene tenerle in BSS.
    gen_moves non e' ricorsiva, quindi e' sicuro. */
+#pragma bss-name(push, "BSS")
 static u8 gm_n;
+#pragma bss-name(pop)
 #ifndef USE_ASM_MOVEGEN
 static u8 gm_rank, gm_file, gm_sq, gm_p, gm_t, gm_c, gm_to;
 #endif
@@ -1062,19 +1069,26 @@ u8 insufficient_material(void)
 /* ricerca                                                             */
 /* ------------------------------------------------------------------ */
 
+/* thinkSeconds nel BSS (azzerato = nessun limite, come dall'inizializzatore):
+   quiesceMax resta in DATA perche' i test host non chiamano set_level() */
 u8 quiesceMax = 4;      /* profondita' massima della quiescenza */
-u8 thinkSeconds = 0;    /* 0 = nessun limite di tempo */
-u8 thinkDepth;          /* ultima profondita' completata */
+u8 thinkSeconds;        /* 0 = nessun limite di tempo */
 
 /* killer in XSEG (vedi undos); think() la azzera a ogni ricerca */
 #pragma bss-name(push, "XSEG")
 static u16 killer[MAXPLY][2];   /* mosse che hanno causato un taglio */
 #pragma bss-name(pop)
 
+/* stato di ricerca in BSS (RAM a $8E80, vedi in cima al file): think()
+   inizializza
+   tutto prima dell'uso */
+#pragma bss-name(push, "BSS")
+u8 thinkDepth;          /* ultima profondita' completata */
 static u32 nodeLimit;
 static u32 deadlineTicks;
 static u8  stopFlag;
 static u16 prevBest;
+#pragma bss-name(pop)
 
 static void time_check(void)
 {

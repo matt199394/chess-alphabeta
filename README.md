@@ -20,10 +20,10 @@ build.
   is allowed only when king and rooks stand on their home squares.
 - Per-player chess clocks (CIA1 jiffy clock via cc65 `clock()`, 50 Hz PAL /
   60 Hz NTSC), shown in the side panel and updated live while you think.
-- Material balance line in the side panel (`mat`), in pawn units
-  (P=1 N=3 B=3 R=5 Q=9): it shows who is ahead and by how much, e.g.
-  `mat AI+1` (a captured pawn) or `mat AI1+6` (two captured bishops);
-  yellow = white ahead, pink = black ahead, `mat =` when level.
+- **Material balance panel**: under the clocks, one row per side lists the
+  letters of the pieces each side has captured (`P N B R Q`, labels `YOU`/`AI`
+  or `AI1`/`AI2` in AI vs. AI games), plus a `bal` row with the point balance
+  of the top side (P=1, N/B=3, R=5, Q=9).
 - Move list in international algebraic notation (SAN), with disambiguation,
   `O-O`/`O-O-O`, `=Q`, `+`/`#`.
 - Undo of the last move pair with `u` (only the changed squares are
@@ -59,27 +59,48 @@ build.
 
 ## Build
 
-Requires the [cc65](https://cc65.github.io/) toolchain (`cl65`).
+Requires the [cc65](https://cc65.github.io/) toolchain (`cl65`, developed and
+tested with V2.19). Put its `bin/` directory on the `PATH` and point
+`CC65_HOME` at the toolchain root:
 
 ```
 make            # -> scacchi64.prg
 make clean
+PATH=/path/to/cc65/bin:$PATH CC65_HOME=/path/to/cc65 make
 ```
 
 The build links with the custom config `c64-chess.cfg` (derived from the
-default `c64.cfg`): it adds a `BOOKRAM` region at `$9000-$923F` holding the
-opening book (`BOOK` segment, generated), an `XRAM2` region at `$9240-$BBFF`
-holding the `XSEG` segment with the search buffers (`moveBuf`/`scoreBuf`) and
-the history table (`histTab`), and a `CHARMEM` region at `$8800-$8FFF` holding
-the `CHARDAT` segment: the complete charset image (`src/charset_img.h`) is
-loaded directly from the PRG file, so nothing is copied at runtime. `MAIN`
-uses `fill = yes` to keep the PRG a linear image up to `$8800`.
+default `c64.cfg`):
+
+- `MAIN` (`$0801-$8800`, `fill = yes`): code, RODATA, DATA, INIT — the fill
+  keeps the PRG a linear image loadable by the KERNAL;
+- `CHARMEM` (`$8800-$8FFF`, `fill = yes`): holds the `CHARDAT` segment, the
+  charset image (`src/charset_img.h`, 1664 bytes = glyphs 0-207) loaded
+  directly from the PRG, so nothing is copied at runtime;
+- `BSSRAM` (`$8E80-$8EFF`, `file = ""`): glyphs 208-255 of the charset block
+  are unused, so those 128 bytes host the `BSS` segment (zeroed by the crt0
+  via `zerobss` and the linker symbols `__BSS_RUN__`/`__BSS_SIZE__`);
+- `BOOKRAM` (`$9000-$91F9`): the opening book (`BOOK` segment, generated);
+- `ONCRAM` (`$91FA-$923F`): the `ONCE` segment (crt0 one-shot startup code);
+  moving it out of `MAIN` frees precious room below `$8800`;
+- `XRAM2` (`$9240-$BBFF`, `file = ""`): the `XSEG` segment with the search
+  buffers (`moveBuf`/`scoreBuf`), the history table (`histTab`) and the other
+  large engine arrays.
+
+The PRG is one linear image from `$0801` to `$923F`: charset at file offset
+`$8001`, book at `$8801`, ONCE at `$89FB`.
+
+### The custom crt0
 
 The C software stack does not sit under the program: the custom startup
-`src/crt0-chess.s` (a one-line change from cc65's `crt0.s`) places it at
-`__CSTACK_TOP__` = `$D000`, so it grows down inside the free RAM
-`$C000-$CFFF`, above the screen at `$BC00-$BFFF`, and the program may use
-the whole space up to `$8800`.
+`src/crt0-chess.s` (derived from cc65's `crt0.s`, one real change) places it at
+`__CSTACK_TOP__` = `$D000` (weak symbol in `c64-chess.cfg`), so it grows down
+inside the free RAM `$C000-$CFFF`, above the screen at `$BC00-$BFFF`. Why:
+with the stock crt0 the stack top is `__MAIN_START__ + __MAIN_SIZE__` =
+`$8800` (where the charset now lives) and the first `push` would write into
+the screen/charset area — an earlier build had the stack at `$C000` and the
+first push corrupted the last screen row at `$BFFF`. It is **not** linked in
+the file: the stack RAM is outside the PRG and needs no loading.
 
 To regenerate the opening book after editing `tools/book_lines.txt` (coordinate
 notation, castling as the king move, one line per variation), run on a PC:
@@ -110,14 +131,15 @@ The game runs with the VIC-II in **bank 2** (`$8000-$BFFF`), selected by
 
 | Region | Address | Size | Notes |
 |---|---|---|---|
-| Program (code + RODATA + DATA) | `$0801` – `$876A` | ~32 KB | BASIC stub, code, const tables |
-| BSS (static variables) | `$876B` – `$87DC` | ~114 B | engine state (UI state lives in XSEG; reuses the ONCE segment) |
+| Program (code + RODATA + DATA + INIT) | `$0801` – `$87FE` | ~32 KB | BASIC stub, code, const tables |
+| BSS (static variables) | `$8E80` – `$8EF5` | 118 B | engine + UI scratch state, in the unused charset glyphs 208-255 (`BSSRAM` region); zeroed by the crt0 |
+| Charset (custom) | `$8800` – `$8E7F` | 1664 B | `CHARDAT` segment, loaded from the PRG; the tail window `$8D80-$8E7F` (glyphs 176-207) stores the SAN history; the empty-square glyph `$E0` is written at `$8F00` by `main()` |
 | Opening book | `$9000` – `$91F9` | 504 B | `BOOK` segment, loaded from the PRG (`BOOKRAM` region) |
-| XSEG (engine arrays + history) | `$9240` – `$BBD4` | ~10.7 KB | `moveBuf`/`scoreBuf`, `undos`, zobrist tables, `keyHist`, `gameHist`, `histTab`, `board`, pin/killer tables; cleared/initialized in `init_engine()` |
-| Charset (custom) | `$8800` – `$8FFF` | 2048 B | loaded from the PRG (`CHARDAT` segment); the tail window `$8D80-$8E7F` stores the SAN history |
+| ONCE (crt0 startup) | `$91FA` – `$921F` | 38 B | `ONCRAM` region, executed once at boot |
+| XSEG (engine arrays + history) | `$9240` – `$BBF9` | ~10.7 KB | `moveBuf`/`scoreBuf`, `undos`, zobrist tables, `keyHist`, `gameHist`, `histTab`, `board`, pin/killer tables; cleared/initialized in `init_engine()` |
 | Screen (video matrix) | `$BC00` – `$BFFF` | 1000 B | 40×25, `$D018` = `$F2` |
 | Color RAM | `$D800` – `$DBE7` | 1000 B | fixed hardware location |
-| Software stack | `$C000` – `$CFFF` | 4096 B | `__HIMEM__` = `$D000`, `__STACKSIZE__` = `$1000` |
+| Software stack | `$C000` – `$CFFF` | 4096 B | `__CSTACK_TOP__` = `$D000` (custom crt0), `__STACKSIZE__` = `$1000` |
 
 **The critical constraint:** in VIC bank 2 the VIC sees RAM only in
 `$8000-$8FFF`. `$9000-$9FFF` is the character ROM and `$A000-$BFFF` is the
@@ -125,32 +147,32 @@ BASIC ROM, so a charset placed at `$9000` is *ignored* (the VIC reads the ROM,
 not your RAM). Therefore:
 
 - the charset **must** live in `$8000-$8FFF` (it sits at `$8800`);
-- program code, RODATA, DATA, ONCE and BSS **must stay below `$8800`**, or
+- program code, RODATA, DATA and INIT **must stay below `$8800`**, or
   they overwrite the charset (the linker config `c64-chess.cfg` enforces this
-  by bounding the `MAIN` and `BSS` regions at `$8800`); the C stack is not
-  part of this budget — `src/crt0-chess.s` puts it at `$C000-$CFFF`
-  (top `$D000`);
+  by bounding `MAIN` at `$8800`); the BSS lives in the unused charset tail
+  (`$8E80-$8EFF`, glyphs 208-255) and `ONCE` at `$91FA`, so neither competes
+  for the room below `$8800`; the C stack is not part of this budget —
+  `src/crt0-chess.s` puts it at `$C000-$CFFF` (top `$D000`);
 - the screen sits at `$BC00`, the top of bank 2 — the VIC reads RAM there in
   bank 2, and `$A000-$BFFF` is RAM for the CPU once BASIC is switched off.
 
 The engine arrays (search buffers, zobrist tables, `keyHist`, full game
 history, `board`) break the charset rule for the *CPU only*: they live in
-`XSEG` at `$9240-$BBD5`, RAM the VIC never fetches (it only reads the screen
+`XSEG` at `$9240-$BBF9`, RAM the VIC never fetches (it only reads the screen
 and the charset). The cc65 startup already switches the BASIC ROM off
 (`$01 = ...110`), so the CPU always sees RAM there. **`XSEG` is not zeroed
 by the startup code** (only the BSS is): `init_engine()` clears the engine
 arrays and `main()` clears the UI state (`memset(&ui, ...)`) — a fresh boot
 would otherwise start with random values there (this caused an empty board
-plus a bogus "stalemate" on the very first game). The BSS is placed right
-after the code, so **every added function/variable pushes the BSS up**. After
-any change, check `build/c64.map`: the `BSS` segment must end below `$8800`
-and `XSEG` below `$BBFF` (the screen at `$BC00` starts right after).
+plus a bogus "stalemate" on the very first game). After any change, check
+`build/c64.map`: `MAIN` (last segment `INIT`) must end below `$8800`, `BSS`
+below `$8F00` and `XSEG` below `$BC00` (the screen starts right there).
 
-The charset image (`src/charset_img.h`, 2048 bytes) contains the "1-writer"
-text font (characters 0–63), the piece glyphs "Don's Gambit" (extracted from
-`dongambit.png`, 24×24) **already decoded** (0 = piece pixel drawn in the
-global background `$D021`, 1 = square pixel colored by color RAM), the menu
-cursor arrow and the empty-square block at `$E0`: piece glyphs keep the
+The charset image (`src/charset_img.h`, 1664 bytes = glyphs 0-207) contains
+the "1-writer" text font (characters 0–63), the piece glyphs "Don's Gambit"
+(extracted from `dongambit.png`, 24×24) **already decoded** (0 = piece pixel
+drawn in the global background `$D021`, 1 = square pixel colored by color
+RAM) and the menu cursor arrow: piece glyphs keep the
 Don's Gambit layout — the **field of every cell is 1-bits** and gets the
 square color from the color RAM (so the grey checkerboard stays visible
 around the pieces), while the piece bodies are carved as 0-bits and take
@@ -158,8 +180,10 @@ the global `$D021` (black): black solid set starts at character 64
 (`$40`), white outlined set at 118 (`$76`, the interior of the figure
 shows the square color). In hi-res char mode one color-RAM color per cell
 makes solid white bodies and a visible square color mutually exclusive.
-The image is placed
-at `$8800` by the linker (`CHARDAT` segment), so the loader writes it
+Glyphs 208-255 are unused: their 128 bytes (`$8E80-$8EFF`) host the BSS
+segment. The empty-square block (`$E0`, eight `$FF` bytes at `$8F00`) is
+written by `main()` at boot instead of living in the image. The image is
+placed at `$8800` by the linker (`CHARDAT` segment), so the loader writes it
 straight into VIC bank 2; `src/font_writer.h` and the glyph tables remain in
 the repository as the source data the image was generated from.
 

@@ -14,23 +14,60 @@
 #include "book.h"
 #include "charset_img.h"
 
-/* stato UI in XSEG: il BSS sotto $8800 e' scarso, questa RAM e' libera
-   (gli statici inizializzati restano in DATA) */
+/* stato UI in XSEG: il BSS sotto $8800 e' scarso, questa RAM e' libera.
+   E' una struct unica perche' XSEG NON viene azzerato dal crt0 (solo il
+   BSS): main() la azzera con un solo memset all'avvio. I nomi restano
+   gli stessi grazie alle #define qui sotto; i campi hanno il prefisso
+   s_ perche' cc65 ri-espande una macro il cui nome coincide con il campo
+   usato come argomento di un'altra macro (ui.ui.x). */
 #pragma bss-name(push, "XSEG")
-static u8 flip;
-static u8 level;
-static u8 aiVsAi;                 /* 1 = partita AI (bianco) contro AI (nero) */
-static u8 customMode;             /* 1 = partita da posizione custom (gia' in board[]) */
-static u8 h1, h2;                 /* ultima mossa (0xFF = nessuna) */
-static u8 lastMover;              /* colore di chi ha fatto l'ultima mossa */
-static u8 depth;
-static u32 nodeLimit;
-static u8 joyCursor;              /* casa 0x88 del cursore joystick */
-static u8 joyFrom;                /* casa selezionata (0xFF = nessuna) */
-static u8 human;                  /* colore dell'umano */
-static s16 aiScore;
-static u32 aiTicks;
+static struct {
+    u8  s_flip;
+    u8  s_level;
+    u8  s_aiVsAi;                 /* 1 = partita AI (bianco) contro AI (nero) */
+    u8  s_customMode;             /* 1 = partita da posizione custom (gia' in board[]) */
+    u8  s_h1, s_h2;               /* ultima mossa (0xFF = nessuna) */
+    u8  s_lastMover;              /* colore di chi ha fatto l'ultima mossa */
+    u8  s_depth;
+    u32 s_nodeLimit;
+    u8  s_joyCursor;              /* casa 0x88 del cursore joystick */
+    u8  s_joyFrom;                /* casa selezionata (0xFF = nessuna) */
+    u8  s_human;                  /* colore dell'umano */
+    s16 s_aiScore;
+    u32 s_aiTicks;
+    u16 s_histBase;               /* semimosse scartate dall'inizio partita */
+    u8  s_histN;
+    u16 s_histLen;                /* semimosse totali della partita */
+    u8  s_emptyBoard;             /* 1 = disegna la scacchiera senza pezzi (menu) */
+    u32 s_plSec, s_aiSec;         /* cronometri */
+    u32 s_segT0;                  /* clock() all'apertura del segmento */
+    u32 s_lastShown;              /* ultimo secondo mostrato (refresh live) */
+    u8  s_segWho;
+} ui;
 #pragma bss-name(pop)
+#define flip        ui.s_flip
+#define level       ui.s_level
+#define aiVsAi      ui.s_aiVsAi
+#define customMode  ui.s_customMode
+#define h1          ui.s_h1
+#define h2          ui.s_h2
+#define lastMover   ui.s_lastMover
+#define depth       ui.s_depth
+#define nodeLimit   ui.s_nodeLimit
+#define joyCursor   ui.s_joyCursor
+#define joyFrom     ui.s_joyFrom
+#define human       ui.s_human
+#define aiScore     ui.s_aiScore
+#define aiTicks     ui.s_aiTicks
+#define histBase    ui.s_histBase
+#define histN       ui.s_histN
+#define histLen     ui.s_histLen
+#define emptyBoard  ui.s_emptyBoard
+#define plSec       ui.s_plSec
+#define aiSec       ui.s_aiSec
+#define segT0       ui.s_segT0
+#define lastShown   ui.s_lastShown
+#define segWho      ui.s_segWho
 
 static u8 ai1Level = 2;           /* livello AI 1 (bianco) */
 static u8 ai2Level = 2;           /* livello AI 2 (nero) */
@@ -40,11 +77,6 @@ static u8 humanSel = WHITE;       /* colore umano scelto nel menu (PLAY lo ripri
  * allineate (lo scarto avviene a due a due) */
 #define HIST_MAX 22
 #define HIST_LEN 224               /* semimosse conservate per l'undo (112 mosse) */
-#pragma bss-name(push, "XSEG")
-static u16 histBase;              /* semimosse scartate dall'inizio partita */
-static u8  histN;
-static u16 histLen;               /* semimosse totali della partita */
-#pragma bss-name(pop)
 
 /* storia completa della partita, in XSEG (RAM a $9240-$BBE9, vedi
  * c64-chess.cfg): la finestra del display tiene solo le ultime HIST_MAX
@@ -57,7 +89,6 @@ static u16 gameHist[HIST_LEN];
 /* richieste speciali di get_human_move (non sono mosse legali: > 13 bit) */
 #define UNDO_REQ ((u16)0xFFFE)
 #define MENU_REQ ((u16)0xFFFD)
-static u8  emptyBoard;           /* 1 = disegna la scacchiera senza pezzi (menu) */
 
 /* layout: schermo in banca VIC 2, scacchiera 3x3 caratteri per casa */
 #define SCR_BASE   0xBC00         /* memoria schermo (in cima al banco VIC 2) */
@@ -243,12 +274,6 @@ static void scr_clear(void)
 #define SEG_PLAYER 0
 #define SEG_AI     1
 
-#pragma bss-name(push, "XSEG")
-static u32 plSec, aiSec;
-static u32 segT0;                    /* clock() all'apertura del segmento */
-static u32 lastShown;                /* ultimo secondo mostrato (refresh live) */
-static u8  segWho;
-#pragma bss-name(pop)
 static u8  jHz;                      /* jiffy al secondo (50 PAL, 60 NTSC) */
 
 static u32 seg_secs(u32 now)
@@ -322,24 +347,19 @@ static void tick_clocks(void)
 /* ------------------------------------------------------------------ */
 
 /* codice schermo della cella (cr,cc) della casa 3x3; 0xE0 = blocco casa.
-   glyph hires: neri solidi da 0x40, bianchi pieni da 0x76 (inversione
-   dei neri: corpo a bit 1, fondo casa a bit 0 = colore $D021) */
+   Un solo set di glyph (da 0x76, corpo a bit 1, silhouette piena): il
+   colore del pezzo viene dalla color RAM della cella (nero/bianco) */
 static u8 piece_code(u8 p, u8 cr, u8 cc)
 {
-    u8 t, base;
-
     if (!p) return 0xE0;                     /* casa vuota: tutto blocco */
 
-    t = (u8)(PT(p) - 1);
-    base = (PC(p) == BLACK) ? 64 : 118;
-
-    return (u8)(base + t * 9 + cr * 3 + cc);
+    return (u8)(118 + (u8)((PT(p) - 1) * 9) + (u8)(cr * 3 + cc));
 }
 
 /* colore della casa: giallo = selezione o destinazione dell'ultima
    mossa, cyan = cursore joystick (l'evidenziazione vince su tutto);
-   altrimenti pezzi bianchi = cella bianca (corpo pieno a bit 1) e
-   scacchiera grigia a basso contrasto per i restanti */
+   poi il colore del pezzo (corpo a bit 1) e infine la scacchiera
+   grigia a basso contrasto per le case vuote */
 static u8 square_color(u8 sq, u8 p)
 {
     /* ultima mossa: giallo se l'ha fatta l'umano (o l'AI1 in AI vs AI),
@@ -350,13 +370,13 @@ static u8 square_color(u8 sq, u8 p)
     }
     if (sq == joyFrom) return COLOR_YELLOW;
     if (sq == joyCursor) return COLOR_CYAN;
-    if (p && PC(p) == WHITE) return COLOR_WHITE;
+    if (p) return (PC(p) == WHITE) ? COLOR_WHITE : COLOR_BLACK;
     /* a1 scura: (traversa+colonna) pari -> scura, dispari -> chiara */
-    return ((u8)((sq >> 4) + (sq & 7)) & 1) ? COLOR_GRAY3 : COLOR_GRAY2;
+    return ((u8)((sq >> 4) + (sq & 7)) & 1) ? COLOR_GRAY3 : COLOR_GRAY1;
 }
 
-/* disegna una casa 3x3: neri = corpo scavato nel colore casa, bianchi =
-   corpo pieno bianco su fondo $D021 */
+/* disegna una casa 3x3: corpo del pezzo colorato dalla color RAM su
+   fondo $D021 (grigio medio), case vuote a scacchi grigi */
 static void draw_square(u8 sq)
 {
     u8 r, f, x, y, cr, cc, p, col, code;
@@ -685,8 +705,8 @@ static void title_screen(void)
     scr_clear();
     scr_puts(15, 2, "CHESS 2026", COLOR_YELLOW);
 
-    /* bianchi in alto: back rank (righe 6-8) e pedoni (9-11); i glyph
-       bianchi pieni vogliono la cella bianca (corpo a bit 1) */
+    /* bianchi in alto: back rank (righe 6-8) e pedoni (9-11); il corpo
+       del pezzo (bit 1) prende il colore della cella */
     for (r = 0; r < 2; r++) {
         for (f = 0; f < 8; f++) {
             u8 p = (r == 0) ? MAKE_PIECE((u8)(backrank[f] + 1), WHITE)
@@ -700,8 +720,7 @@ static void title_screen(void)
         for (f = 0; f < 8; f++) {
             u8 p = (r == 0) ? MAKE_PIECE(PAWN, BLACK)
                             : MAKE_PIECE((u8)(backrank[f] + 1), BLACK);
-            title_square((u8)(x + 3 * f), (u8)(15 + 3 * r), p,
-                         ((f + r) & 1) ? COLOR_GRAY3 : COLOR_GRAY2);
+            title_square((u8)(x + 3 * f), (u8)(15 + 3 * r), p, COLOR_BLACK);
         }
     }
 
@@ -1403,8 +1422,16 @@ static u8 menu_check(void)
 
 int main(void)
 {
+    /* XSEG non viene azzerato dal crt0 (solo il BSS): lo stato UI che
+       vi risiede va inizializzato esplicitamente, altrimenti al primo
+       avvio residui casuali (es. customMode != 0) saltano new_game() */
+    memset(&ui, 0, sizeof ui);
+    h1 = 0xFF; h2 = 0xFF;
+    joyCursor = 0xFF; joyFrom = 0xFF;
+
     POKE(0xD020, COLOR_BLACK);               /* bordo */
-    POKE(0xD021, COLOR_BLACK);               /* sfondo */
+    POKE(0xD021, COLOR_GRAY2);               /* fondo: grigio medio, il
+                                                "piano" sotto i pezzi */
 
     POKE(0xDD00, (u8)((PEEK(0xDD00) & 0xFC) | 0x01));  /* banca VIC 2 */
     POKE(0xD018, 0xF2);                      /* schermo $BC00, charset $8800 */

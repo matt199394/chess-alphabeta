@@ -723,6 +723,8 @@ static void make_move(u16 m)
         npm = (s16)(npm + pieceVal[promoType[pr]]);
     }
     if (t == PAWN || cap) halfmove = 0;
+    else halfmove++;             /* altrimenti la ripetizione/50 mosse non
+                                    vengono mai raggiunte: halfmove resta 0 */
 
     if (t == KING) {
         kingSq[c] = to;

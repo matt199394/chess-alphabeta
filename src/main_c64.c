@@ -132,6 +132,7 @@ static u8 to_screen(char c)
         case ' ': return 0x20;
         case ':': return 0x3A;
         case '-': return 0x2D;
+        case '+': return 0x2B;   /* segno del bilancio "bal +n/-n" */
         case '.': return 0x2E;
         case ',': return 0x2C;
         case '/': return 0x2F;
@@ -649,9 +650,12 @@ static void set_level(u8 l)
 #pragma bss-name(push, "XSEG")
 static u8  matRem[2][7];     /* pezzi rimasti per colore/tipo */
 static char matBuf[13];
-static u8  matCap[2];
-static u8  matSq, matSide, matT, matK, matN, matX;
+static u16 matTot[2];        /* materiale totale per colore (u16: anche
+                                posizioni custom con molte donne) */
+static u8  matSq, matSide, matT, matN, matX, matK;
 static s8  matD;             /* pini - matRem: negativo dopo promozioni */
+static s16 matBal;           /* saldo firmato (punto di vista riga sup.) */
+static u16 matAbs;
 #pragma bss-name(pop)
 
 /* bilancio materiale (righe 4-6 del pannello): per ogni lato le lettere
@@ -660,29 +664,27 @@ static s8  matD;             /* pini - matRem: negativo dopo promozioni */
    seguono i cronometri. */
 static void show_material(void)
 {
-    static const char pch[5] = { 'P', 'N', 'B', 'R', 'Q' };
-    static const u8  pval[5] = { 1, 3, 3, 5, 9 };
-    static const u8  pini[5] = { 8, 2, 2, 2, 1 };
+    /* indicizzate per PT (1..6): matRem conta per tipo pezzo, senza lo
+       sfasamento che saltava i pedoni (PT=1) e misurava i pedoni come
+       cavalli ecc. */
+    static const char pch[7] = { 0, 'P', 'N', 'B', 'R', 'Q', 0 };
+    static const u8  pval[7] = { 0, 1, 3, 3, 5, 9, 0 };
+    static const u8  pini[7] = { 0, 8, 2, 2, 2, 1, 0 };
     u8 colTop, colBot, p;
 
     memset(matRem, 0, sizeof matRem);
+    matTot[0] = matTot[1] = 0;
     for (matSq = 0; matSq < 128; matSq++) {
         if (matSq & 0x88) { matSq += 7; continue; }
         p = board[matSq];
-        if (p) matRem[PC(p)][PT(p)]++;
+        if (p) {
+            matRem[PC(p)][PT(p)]++;
+            matTot[PC(p)] = (u16)(matTot[PC(p)] + pval[PT(p)]);
+        }
     }
 
     colTop = aiVsAi ? WHITE : human;
     colBot = (u8)(1 - colTop);
-    matCap[0] = matCap[1] = 0;
-    for (matT = 0; matT < 5; matT++) {
-        for (matSide = 0; matSide < 2; matSide++) {
-            /* matSide=0: catturate dal lato in alto (mancano a colBot) */
-            matD = (s8)(pini[matT] - matRem[matSide ? colTop : colBot][matT]);
-            if (matD > 0)
-                matCap[matSide] = (u8)(matCap[matSide] + (u8)(matD * pval[matT]));
-        }
-    }
 
     for (matSide = 0; matSide < 2; matSide++) {
         const char *lab;
@@ -692,7 +694,7 @@ static void show_material(void)
         matX = 0;
         while ((matBuf[matX] = lab[matX]) != 0) matX++;
         matBuf[matX++] = ':';
-        for (matT = 0; matT < 5; matT++) {
+        for (matT = 1; matT <= 5; matT++) {
             matD = (s8)(pini[matT] - matRem[capCol][matT]);
             matN = matD > 0 ? (u8)matD : 0;
             for (matK = 0; matK < matN && matX < 12; matK++)
@@ -704,13 +706,22 @@ static void show_material(void)
                  matSide ? COLOR_LIGHTRED : COLOR_YELLOW);
     }
 
-    matK = (u8)(matCap[0] >= matCap[1]
-                ? matCap[0] - matCap[1] : matCap[1] - matCap[0]);
+    /* saldo firmato dalla prospettiva della riga superiore (YOU/AI1),
+       calcolato sul materiale totale (le promozioni contano): sempre col
+       segno, es "bal +1" / "bal -3" (avanti l'inferiore); pad a larghezza
+       fissa per coprire le cifre della lettura prima */
+    matBal = (s16)(colTop == WHITE ? (s16)(matTot[0] - matTot[1])
+                                   : (s16)(matTot[1] - matTot[0]));
     matBuf[0] = 'b'; matBuf[1] = 'a'; matBuf[2] = 'l'; matBuf[3] = ' ';
-    matBuf[4] = matCap[0] >= matCap[1] ? '+' : '-';
-    matBuf[5] = (char)('0' + matK / 10);
-    matBuf[6] = (char)('0' + matK % 10);
-    matBuf[7] = 0;
+    matX = 4;
+    if (matBal < 0)      { matBuf[matX++] = '-'; matAbs = (u16)(-matBal); }
+    else if (matBal > 0) { matBuf[matX++] = '+'; matAbs = (u16)matBal; }
+    else                   matAbs = 0;
+    if (matAbs >= 100) matBuf[matX++] = (char)('0' + matAbs / 100);
+    if (matAbs >= 10)  matBuf[matX++] = (char)('0' + (matAbs / 10) % 10);
+    matBuf[matX++] = (char)('0' + matAbs % 10);
+    while (matX < 9) matBuf[matX++] = ' ';
+    matBuf[matX] = 0;
     scr_puts(0, MAT_BAL_ROW, matBuf, COLOR_WHITE);
 }
 
@@ -1423,7 +1434,7 @@ static u8 game_loop(void)
             return 0;
         }
         if (fifty_moves()) { game_over("50 MOVE DRAW"); return 0; }
-        if (repetition_count() >= 2) { game_over("REPETITION"); return 0; }
+        if (repetition_count() >= 2) { game_over("DRAW: REPEAT"); return 0; }
         if (insufficient_material()) { game_over("MATERIAL"); return 0; }
 
         if (in_check()) {

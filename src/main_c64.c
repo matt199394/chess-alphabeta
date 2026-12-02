@@ -14,12 +14,12 @@
 #include "book.h"
 #include "charset_img.h"
 
+/* stato UI in XSEG: il BSS sotto $8800 e' scarso, questa RAM e' libera
+   (gli statici inizializzati restano in DATA) */
+#pragma bss-name(push, "XSEG")
 static u8 flip;
 static u8 level;
 static u8 aiVsAi;                 /* 1 = partita AI (bianco) contro AI (nero) */
-static u8 ai1Level = 2;           /* livello AI 1 (bianco) */
-static u8 ai2Level = 2;           /* livello AI 2 (nero) */
-static u8 humanSel = WHITE;       /* colore umano scelto nel menu (PLAY lo ripristina dopo una partita AI vs AI) */
 static u8 customMode;             /* 1 = partita da posizione custom (gia' in board[]) */
 static u8 h1, h2;                 /* ultima mossa (0xFF = nessuna) */
 static u8 lastMover;              /* colore di chi ha fatto l'ultima mossa */
@@ -30,14 +30,21 @@ static u8 joyFrom;                /* casa selezionata (0xFF = nessuna) */
 static u8 human;                  /* colore dell'umano */
 static s16 aiScore;
 static u32 aiTicks;
+#pragma bss-name(pop)
+
+static u8 ai1Level = 2;           /* livello AI 1 (bianco) */
+static u8 ai2Level = 2;           /* livello AI 2 (nero) */
+static u8 humanSel = WHITE;       /* colore umano scelto nel menu (PLAY lo ripristina dopo una partita AI vs AI) */
 
 /* cronologia per l'elenco e l'undo: ultime HIST_MAX semimosse, coppie
  * allineate (lo scarto avviene a due a due) */
 #define HIST_MAX 22
-#define HIST_LEN 256               /* semimosse conservate per l'undo (128 mosse) */
+#define HIST_LEN 224               /* semimosse conservate per l'undo (112 mosse) */
+#pragma bss-name(push, "XSEG")
 static u16 histBase;              /* semimosse scartate dall'inizio partita */
 static u8  histN;
 static u16 histLen;               /* semimosse totali della partita */
+#pragma bss-name(pop)
 
 /* storia completa della partita, in XSEG (RAM a $9240-$BBE9, vedi
  * c64-chess.cfg): la finestra del display tiene solo le ultime HIST_MAX
@@ -236,10 +243,12 @@ static void scr_clear(void)
 #define SEG_PLAYER 0
 #define SEG_AI     1
 
+#pragma bss-name(push, "XSEG")
 static u32 plSec, aiSec;
 static u32 segT0;                    /* clock() all'apertura del segmento */
 static u32 lastShown;                /* ultimo secondo mostrato (refresh live) */
 static u8  segWho;
+#pragma bss-name(pop)
 static u8  jHz;                      /* jiffy al secondo (50 PAL, 60 NTSC) */
 
 static u32 seg_secs(u32 now)
@@ -313,7 +322,8 @@ static void tick_clocks(void)
 /* ------------------------------------------------------------------ */
 
 /* codice schermo della cella (cr,cc) della casa 3x3; 0xE0 = blocco casa.
-   glyph hires: neri da 0x40, bianchi da 0x76, 9 char per pezzo */
+   glyph hires: neri solidi da 0x40, bianchi pieni da 0x76 (inversione
+   dei neri: corpo a bit 1, fondo casa a bit 0 = colore $D021) */
 static u8 piece_code(u8 p, u8 cr, u8 cc)
 {
     u8 t, base;
@@ -326,13 +336,12 @@ static u8 piece_code(u8 p, u8 cr, u8 cc)
     return (u8)(base + t * 9 + cr * 3 + cc);
 }
 
-/* colore della casa: chiaro/scuro a scacchiera; giallo = selezione o
-   destinazione dell'ultima mossa, cyan = cursore joystick */
-static u8 square_color(u8 sq)
+/* colore della casa: giallo = selezione o destinazione dell'ultima
+   mossa, cyan = cursore joystick (l'evidenziazione vince su tutto);
+   altrimenti pezzi bianchi = cella bianca (corpo pieno a bit 1) e
+   scacchiera grigia a basso contrasto per i restanti */
+static u8 square_color(u8 sq, u8 p)
 {
-    u8 rank = (u8)(sq >> 4);
-    u8 file = (u8)(sq & 7);
-
     /* ultima mossa: giallo se l'ha fatta l'umano (o l'AI1 in AI vs AI),
        rosa se l'ha fatta l'AI (o l'AI2) */
     if (sq == h2) {
@@ -341,11 +350,13 @@ static u8 square_color(u8 sq)
     }
     if (sq == joyFrom) return COLOR_YELLOW;
     if (sq == joyCursor) return COLOR_CYAN;
+    if (p && PC(p) == WHITE) return COLOR_WHITE;
     /* a1 scura: (traversa+colonna) pari -> scura, dispari -> chiara */
-    return ((rank + file) & 1) ? COLOR_GRAY3 : COLOR_BLUE;
+    return ((u8)((sq >> 4) + (sq & 7)) & 1) ? COLOR_GRAY3 : COLOR_GRAY2;
 }
 
-/* disegna una casa 3x3: sfondo colorato (reverse) e pezzo "scavato" */
+/* disegna una casa 3x3: neri = corpo scavato nel colore casa, bianchi =
+   corpo pieno bianco su fondo $D021 */
 static void draw_square(u8 sq)
 {
     u8 r, f, x, y, cr, cc, p, col, code;
@@ -353,7 +364,7 @@ static void draw_square(u8 sq)
 
     p = board[sq];
     if (emptyBoard) p = 0;
-    col = square_color(sq);
+    col = square_color(sq, p);
     r = flip ? (u8)(sq >> 4) : (u8)(7 - (sq >> 4));
     f = flip ? (u8)(7 - (sq & 7)) : (u8)(sq & 7);
     x = (u8)(BOARD_X + 3 * f);
@@ -674,13 +685,13 @@ static void title_screen(void)
     scr_clear();
     scr_puts(15, 2, "CHESS 2026", COLOR_YELLOW);
 
-    /* bianchi in alto: back rank (righe 6-8) e pedoni (9-11) */
+    /* bianchi in alto: back rank (righe 6-8) e pedoni (9-11); i glyph
+       bianchi pieni vogliono la cella bianca (corpo a bit 1) */
     for (r = 0; r < 2; r++) {
         for (f = 0; f < 8; f++) {
             u8 p = (r == 0) ? MAKE_PIECE((u8)(backrank[f] + 1), WHITE)
                             : MAKE_PIECE(PAWN, WHITE);
-            title_square((u8)(x + 3 * f), (u8)(6 + 3 * r), p,
-                         ((f + r) & 1) ? COLOR_GRAY3 : COLOR_BLUE);
+            title_square((u8)(x + 3 * f), (u8)(6 + 3 * r), p, COLOR_WHITE);
         }
     }
 
@@ -690,7 +701,7 @@ static void title_screen(void)
             u8 p = (r == 0) ? MAKE_PIECE(PAWN, BLACK)
                             : MAKE_PIECE((u8)(backrank[f] + 1), BLACK);
             title_square((u8)(x + 3 * f), (u8)(15 + 3 * r), p,
-                         ((f + r) & 1) ? COLOR_GRAY3 : COLOR_BLUE);
+                         ((f + r) & 1) ? COLOR_GRAY3 : COLOR_GRAY2);
         }
     }
 
@@ -822,13 +833,18 @@ static u16 get_human_move(void)
     scr_blank(0, MSG_ROW, PANEL_W, COLOR_BLACK);
     scr_puts(0, PROMPT_ROW, "move:", COLOR_WHITE);
 
-    joyCursor = kingSq[side];
+    /* nessun cursore finche' non si muove il joystick: chi gioca da
+       tastiera non vede quadrati cyan sparsi sulla scacchiera */
+    joyCursor = 0xFF;
     joyFrom = 0xFF;
-    paint_sq(joyCursor);
 
     for (;;) {
         if (kbhit()) {
             int c = cgetc();
+            /* un tasto qualsiasi nasconde il cursore joystick
+               (paint_sq ignora 0xFF) */
+            paint_sq(joyCursor);
+            joyCursor = 0xFF;
             if (klen == 0 && (c == 'u' || c == 'U')) return UNDO_REQ;
             if (c == 'q' || c == 'Q') return MENU_REQ;   /* 'q': menu sempre */
             if (c == 13 || c == 10) {
@@ -858,6 +874,10 @@ static u16 get_human_move(void)
             e = joy_poll();
             if (!e) { tick_clocks(); continue; }
 
+            /* al primo movimento del joystick il cursore appare sul re */
+            if (joyCursor == 0xFF)
+                joyCursor = kingSq[side];
+            paint_sq(joyCursor);
             r = (u8)(joyCursor >> 4);
             f = (u8)(joyCursor & 7);
             if ((e & JB_UP)    && (flip ? r > 0 : r < 7)) r = (u8)(r + (flip ? -1 : 1));

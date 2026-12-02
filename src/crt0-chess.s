@@ -1,9 +1,12 @@
 ; Startup code per CHESS 2026 (derivato da crt0.s cc64 V2.19).
 ; Unica differenza dal crt0 cc65: lo stack del C non parte a
 ; __MAIN_START__ + __MAIN_SIZE__ ($8800, dove ora c'e' il charset)
-; ma a __CSTACK_TOP__ ($C000, RAM libera sotto l'I/O, fuori dal
-; file PRG): il programma puo' cosi' usare tutto lo spazio fino a
-; $8800 senza comprimere lo stack.
+; ma a __CSTACK_TOP__ ($D000): cresce verso il basso dentro
+; $C000-$CFFF, RAM libera sotto l'I/O e fuori dal file PRG. Deve
+; restare SOPRA lo schermo ($BC00-$BFFF): con top = $C000 la prima
+; push scriverebbe a $BFFF, sull'ultima riga dello schermo. Il
+; programma puo' cosi' usare tutto lo spazio fino a $8800 senza
+; comprimere lo stack.
 
         .export         _exit
         .export         __STARTUP__ : absolute = 1      ; Mark as startup

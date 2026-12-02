@@ -59,8 +59,9 @@ uses `fill = yes` to keep the PRG a linear image up to `$8800`.
 
 The C software stack does not sit under the program: the custom startup
 `src/crt0-chess.s` (a one-line change from cc65's `crt0.s`) places it at
-`__CSTACK_TOP__` = `$C000`, the free RAM below the I/O area, so the program
-may use the whole space up to `$8800`.
+`__CSTACK_TOP__` = `$D000`, so it grows down inside the free RAM
+`$C000-$CFFF`, above the screen at `$BC00-$BFFF`, and the program may use
+the whole space up to `$8800`.
 
 To regenerate the opening book after editing `tools/book_lines.txt` (coordinate
 notation, castling as the king move, one line per variation), run on a PC:
@@ -109,7 +110,7 @@ not your RAM). Therefore:
 - program code, RODATA, DATA and BSS **must stay below `$8800`**, or they
   overwrite the charset (the linker config `c64-chess.cfg` enforces this by
   bounding the `MAIN` and `BSS` regions at `$8800`); the C stack is not part
-  of this budget — `src/crt0-chess.s` puts it at `$C000`;
+  of this budget — `src/crt0-chess.s` puts it at `$C000-$CFFF` (top `$D000`);
 - the screen sits at `$BC00`, the top of bank 2 — the VIC reads RAM there in
   bank 2, and `$A000-$BFFF` is RAM for the CPU once BASIC is switched off.
 

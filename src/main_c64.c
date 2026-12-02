@@ -133,6 +133,7 @@ static u8 to_screen(char c)
         case ':': return 0x3A;
         case '-': return 0x2D;
         case '+': return 0x2B;   /* segno del bilancio "bal +n/-n" */
+        case '>': return 0x3E;   /* freccia destra (menu AI, offerte) */
         case '.': return 0x2E;
         case ',': return 0x2C;
         case '/': return 0x2F;
@@ -845,7 +846,7 @@ static void help_screen(void)
     scr_puts(2, 17, "NULL MOVE, CHECK EXT", COLOR_LIGHTGREEN);
     scr_puts(2, 18, "KILLER + HISTORY", COLOR_LIGHTGREEN);
     scr_puts(2, 19, "QUIESCENCE, DEPTH 1-8", COLOR_LIGHTGREEN);
-    scr_puts(2, 20, "TIME: 5S 10S 30S 1M >1M", COLOR_LIGHTGREEN);
+    scr_puts(2, 20, "TIME: 5S 10S 30S 1M INF", COLOR_LIGHTGREEN);
 
     scr_puts(13, 22, "PRESS ANY KEY", COLOR_WHITE);
     cgetc();
@@ -1038,7 +1039,7 @@ static void put_item(u8 y, u8 selected, const char *txt, u8 color)
 }
 
 static const char *const lvName[5] =
-    { "5 SEC", "10 SEC", "30 SEC", "1 MIN", ">1 MIN" };
+    { "5 SEC", "10 SEC", "30 SEC", "1 MIN", "TIMELESS" };
 
 /* le voci gia' scelte sono in giallo, la voce sotto il cursore ha la
  * freccia; su/giu' ricircolano sui 12 elementi (5 tempi, 2 colori,
@@ -1049,15 +1050,15 @@ static void menu_draw(u8 cur)
     for (i = 0; i < 5; i++)
         put_item((u8)(4 + i), (u8)(i == cur), lvName[i],
                  (u8)(level == i ? COLOR_YELLOW : COLOR_WHITE));
-    put_item(11, (u8)(cur == 4), "WHITE",
+    put_item(11, (u8)(cur == 5), "WHITE",
              (u8)(human == WHITE ? COLOR_YELLOW : COLOR_WHITE));
-    put_item(12, (u8)(cur == 5), "BLACK",
+    put_item(12, (u8)(cur == 6), "BLACK",
              (u8)(human == BLACK ? COLOR_YELLOW : COLOR_WHITE));
-    put_item(15, (u8)(cur == 6), "PLAY", COLOR_WHITE);
-    put_item(16, (u8)(cur == 7), "AI VS AI", COLOR_WHITE);
-    put_item(17, (u8)(cur == 8), "CUSTOM", COLOR_WHITE);
-    put_item(18, (u8)(cur == 9), "CREDITS", COLOR_WHITE);
-    put_item(19, (u8)(cur == 10), "HELP", COLOR_WHITE);
+    put_item(15, (u8)(cur == 7), "PLAY", COLOR_WHITE);
+    put_item(16, (u8)(cur == 8), "AI VS AI", COLOR_WHITE);
+    put_item(17, (u8)(cur == 9), "CUSTOM", COLOR_WHITE);
+    put_item(18, (u8)(cur == 10), "CREDITS", COLOR_WHITE);
+    put_item(19, (u8)(cur == 11), "HELP", COLOR_WHITE);
 }
 
 /* intestazioni del pannello menu (menu_run e ritorno dai credits) */
@@ -1294,15 +1295,15 @@ static void menu_run(void)
         }
         if (e & JB_FIRE) {
             if (cur < 5) level = cur;
-            else if (cur == 4) human = humanSel = WHITE;
-            else if (cur == 5) human = humanSel = BLACK;
-            else if (cur == 6) {
+            else if (cur == 5) human = humanSel = WHITE;
+            else if (cur == 6) human = humanSel = BLACK;
+            else if (cur == 7) {
                 sfx_move(0);
                 aiVsAi = 0;
                 human = humanSel;    /* ripristina il colore dopo una partita AI vs AI */
                 return;
             }
-            else if (cur == 7) {
+            else if (cur == 8) {
                 sfx_move(0);
                 if (!ai_menu()) {
                     menu_redraw(cur);
@@ -1311,7 +1312,7 @@ static void menu_run(void)
                 aiVsAi = 1;
                 return;
             }
-            else if (cur == 8) {
+            else if (cur == 9) {
                 u8 cm;
                 sfx_move(0);
                 cm = custom_menu();
@@ -1327,7 +1328,7 @@ static void menu_run(void)
                     human = humanSel;
                 return;
             }
-            else if (cur == 9) {
+            else if (cur == 10) {
                 sfx_move(0);
                 credits_screen();
                 menu_redraw(cur);

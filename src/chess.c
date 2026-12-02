@@ -965,23 +965,33 @@ static u16 pmList[MAXMOVES];
 #pragma bss-name(pop)
 
 /* mossa del libro per la posizione corrente (MOVE_NONE se fuori libro):
-   un solo passaggio con campionamento a serbatoio, cosi' le voci
-   ripetute nella tabella pesano di piu' e la scelta varia. La mossa e'
-   sempre verificata contro i legali: una collisione della chiave a 16
-   bit non puo' produrre mosse illegali. */
+   un solo passaggio con campionamento a serbatoio; le coppie della
+   tabella sono gia' uniche (mkbook scarta i duplicati), quindi la
+   scelta e' uniforme tra le aperture distinte. La mossa e' sempre
+   verificata contro i legali: una collisione della chiave a 16 bit non
+   puo' produrre mosse illegali. */
 u16 book_probe(void)
 {
+    static u16 bookRnd;   /* LCG: sonde ravvicinate non ripetono la scelta */
     u16 i, r, sel = MOVE_NONE;
     u8 n, j, total = 0;
 
     if (!bookOn || gamePly >= BOOK_MAXPLY) return MOVE_NONE;
     n = legal_moves(pmList);
-    r = (u16)clock();
+    bookRnd = (u16)(bookRnd * 25173u + 13849u + (u16)clock());
     for (i = 0; i < bookCount; i++) {
         if (bookTab[i].key != posKey) continue;
         for (j = 0; j < n && pmList[j] != bookTab[i].move; j++);
         if (j >= n) continue;
         total++;
+        /* numero fresco per ogni voce (serve al campionamento a serbatoio:
+           con un solo valore la scelta diventerebbe non uniforme) e xorshift
+           16 bit (7,9,8) per mescolare i bit prima del modulo */
+        bookRnd = (u16)(bookRnd * 25173u + 13849u);
+        r = bookRnd;
+        r = (u16)(r ^ (r << 7));
+        r = (u16)(r ^ (r >> 9));
+        r = (u16)(r ^ (r << 8));
         if ((u16)(r % total) == 0) sel = bookTab[i].move;
     }
     if (!total) bookOn = 0;

@@ -9,7 +9,11 @@
  * Le linee di apertura sono in notazione coordinate ("e2e4 e7e5 ...",
  * arrocco come mossa del re "e1g1", promozione "e7e8q"). Le chiavi
  * Zobrist usano l'LCG deterministico di init_engine(), identico su PC
- * e C64. Ogni mossa e' validata contro legal_moves().
+ * e C64. Ogni mossa e' validata contro legal_moves(). Le coppie
+ * (chiave, mossa) duplicate vengono scartate: la scelta del libro e'
+ * uniforme tra le mosse distinte. Bianco apre con e4/d4/c4/Cf3/b3;
+ * il nero ha sempre una risposta da libro (difesa) a ogni prima
+ * mossa del libro.
  */
 #include <stdio.h>
 #include <string.h>
@@ -25,7 +29,7 @@ int main(void)
 {
     char line[512], *tok;
     unsigned n = 0;
-    u16 m;
+    u16 m, tab[4096][2], i;
 
     init_engine();
     printf("/* Generato da tools/mkbook.c con tools/book_lines.txt:\n"
@@ -41,6 +45,13 @@ int main(void)
                 fprintf(stderr, "illegale: %s\n", tok);
                 break;
             }
+            /* dedup: le coppie ripetute (prefissi comuni) peserebbero
+               la scelta; cosi' book_probe() campiona in modo uniforme
+               tra le aperture distinte e le voci coprono piu' albero */
+            for (i = 0; i < n && (tab[i][0] != posKey || tab[i][1] != m); i++);
+            if (i < n) { commit_move(m); continue; }
+            tab[n][0] = posKey;
+            tab[n][1] = m;
             printf("    {0x%04X,0x%04X},\n", posKey, m);
             n++;
             commit_move(m);

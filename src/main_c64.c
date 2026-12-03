@@ -86,7 +86,7 @@ static u8 s_mc;
 #define HIST_MAX 22
 #define HIST_LEN 224               /* semimosse conservate per l'undo (112 mosse) */
 
-/* storia completa della partita, in XSEG (RAM a $9240-$BBE9, vedi
+/* storia completa della partita, in XSEG (RAM a $9840-$BBB1, vedi
  * c64-chess.cfg): la finestra del display tiene solo le ultime HIST_MAX
  * semimosse, ma l'undo deve poter rigiocare da posizione iniziale anche
  * a partita lunga */

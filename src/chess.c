@@ -46,7 +46,7 @@ static u8  inCheckFlag;
 u8 (*pollAbort)(void);
 #pragma bss-name(pop)
 
-/* keyHist sta in XSEG (RAM a $9240-$BBE9, c64-chess.cfg) per tenere il
+/* keyHist sta in XSEG (RAM a $9840-$BBB1, c64-chess.cfg) per tenere il
  * BSS sotto il charset a $8800; ogni voce e' scritta prima di essere
  * letta (reset_history() imposta keyHist[0]) */
 #pragma bss-name(push, "XSEG")
@@ -54,7 +54,7 @@ u16 keyHist[MAXKEYS];
 #pragma bss-name(pop)
 
 /* I due buffer di ricerca (4800 byte) non stanno nel BSS sotto $8400:
-   stanno in XSEG, regione RAM a $9240-$BBE9 (c64-chess.cfg). Il crt0
+   stanno in XSEG, regione RAM a $9840-$BBB1 (c64-chess.cfg). Il crt0
    non azzera XSEG: init_engine() li mette a zero esplicitamente. */
 #pragma bss-name(push, "XSEG")
 static u16 moveBuf[MAXPLY][MAXMOVES];
@@ -73,6 +73,7 @@ typedef struct {
     u8  rookFrom;
     u8  rookTo;
     u16 key;
+    u16 pawnKey;
 } Undo;
 
 /* undos in XSEG: su C64 l'accesso e' identico (tutta RAM) ma alleggerisce
@@ -85,10 +86,20 @@ static Undo undos[MAXSEARCH];
 /* tabelle                                                             */
 /* ------------------------------------------------------------------ */
 
-/* anche le tabelle zobrist e sq64 stanno in XSEG: init_engine() le
+/* la tabella zobrist dei pezzi (1920 byte) sta nel segmento CSTAT, RAM
+ * a $C000-$C8FF (regione CSTAT, c64-chess.cfg): XSEG non basta piu' a
+ * contenere XSEG + PWNRAM (il codice della struttura pedoni a $9240) e
+ * questa RAM e' libera sotto lo stack del C (crt0: sp parte da $D000 e
+ * le frame cc65 sono poche decine di byte, la discesa resta sopra $CB00).
+ * Come XSEG non viene azzerato dal crt0: init_engine() la riempie per
+ * intero prima di ogni uso */
+#pragma bss-name(push, "CSTAT")
+static u16 zPiece[15][64];
+#pragma bss-name(pop)
+
+/* le altre tabelle zobrist e sq64 stanno in XSEG: init_engine() le
  * inizializza sempre prima dell'uso */
 #pragma bss-name(push, "XSEG")
-static u16 zPiece[15][64];
 static u16 zCastle[16];
 static u16 zEp[8];
 static u16 zSide;
@@ -96,6 +107,25 @@ static u8  sq64[128];
 /* history heuristic: [pezzo][casa di destinazione], valori 0..90 sempre
  * sotto il minimo MVV-LVA delle catture (100) e dei killer (95) */
 static u8  histTab[15][64];
+/* struttura pedoni: hash 16 bit (xor dei soli zPiece dei pedoni, mantenuto
+ * da key_piece dentro make/unmake) + cache del punteggio di pawn_calc().
+ * evaluate() gira a ogni foglia e una scansione completa delle case costa
+ * troppo sul C64: il punteggio si ricalcola solo quando la struttura
+ * pedoni cambia davvero. XSEG non viene azzerato dal crt0: init_engine()
+ * azzera chiave e indice, refresh_eval() invalida la cache a ogni
+ * ricostruzione della board (new_game, setup custom) */
+static u16 pawnKey;
+static u16 pawnCache[8][2];   /* [][0] = chiave, [][1] = punteggio (s16) */
+static u8  pawnCi;            /* indice round-robin di rimpiazzo */
+/* lavagne di lavoro di pawn_calc(): statiche e non ricorsive (ogni voce
+   e' scritta prima di essere letta a ogni chiamata), in XSEG invece che
+   sullo stack perche' cc65 con gli array locali genera aritmetica di
+   frame che gonfia il codice oltre lo spazio disponibile. Le tabelle sono
+   lunghe 10 con sentinelle ai bordi (0 e 9): le colonne reali stanno in
+   1..8, cosi' i controlli f-1/f+1 non hanno casi speciali per le colonne
+   a/d h. pwBBot sentinella = 8 (nessun pedone nero "avanti"), pwWTop = 0 */
+static u8  pwWCnt[10], pwBCnt[10], pwWTop[10], pwBBot[10];
+static u8  pwW, pwB, pwWt, pwBb;    /* temporanei di colonna */
 #pragma bss-name(pop)
 
 /* indice nelle tabelle posizionali: per il bianco la traversa va
@@ -271,6 +301,12 @@ void init_engine(void)
     memset(pinCnt, 0, sizeof(pinCnt));
     memset(undos, 0, sizeof(undos));
     memset(board, 0, sizeof(board));
+
+    /* struttura pedoni: chiave a zero e cache invalidata con chiavi
+       impossibili (0xFFFF non puo' coincidere con pawnKey = 0) */
+    pawnKey = 0;
+    pawnCi = 0;
+    for (t = 0; t < 8; t++) pawnCache[t][0] = 0xFFFFu;
 }
 
 void new_game(void)
@@ -641,23 +677,6 @@ static s16 pval(u8 p, u8 sq)
     return (PC(p) == WHITE) ? v : (s16)(-v);
 }
 
-void refresh_eval(void)
-{
-    u8 rank, file, sq, p, t;
-
-    evalWhite = 0;
-    npm = 0;
-    for (rank = 0; rank < 8; rank++)
-        for (file = 0; file < 8; file++) {
-            sq = (u8)((rank << 4) | file);
-            p = board[sq];
-            if (!p) continue;
-            evalWhite = (s16)(evalWhite + pval(p, sq));
-            t = PT(p);
-            if (t != PAWN && t != KING) npm = (s16)(npm + pieceVal[t]);
-        }
-}
-
 static u8 is_promo(u16 m)
 {
     return (u8)(PT(board[M_FROM(m)]) == PAWN &&
@@ -666,7 +685,13 @@ static u8 is_promo(u16 m)
 
 static void key_piece(u8 sq, u8 pc)
 {
-    if (pc) posKey ^= zPiece[pc][sq64[sq]];
+    if (pc) {
+        posKey ^= zPiece[pc][sq64[sq]];
+        /* le chiamate in make_move coprono gia' partenze, arrivi, catture
+           (anche en passant) e promozioni: la stessa mossa aggiorna
+           l'hash della sola struttura pedoni */
+        if (PT(pc) == PAWN) pawnKey ^= zPiece[pc][sq64[sq]];
+    }
 }
 
 static void make_move(u16 m)
@@ -686,6 +711,7 @@ static void make_move(u16 m)
     u->rookFrom = 0xFF;
     u->rookTo   = 0xFF;
     u->key      = posKey;
+    u->pawnKey  = pawnKey;
     u->eval     = evalWhite;
     u->npm      = npm;
 
@@ -788,6 +814,7 @@ static void unmake_move(u16 m)
     epSq = u->ep;
     halfmove = u->halfmove;
     posKey = u->key;
+    pawnKey = u->pawnKey;
     evalWhite = u->eval;
     npm = u->npm;
 }
@@ -1006,6 +1033,120 @@ u8 has_legal_moves(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* struttura pedoni + refresh: segmento PWNCODE                        */
+/* ------------------------------------------------------------------ */
+
+/* PWNCODE sta nella RAM a $9240-$983F (regione PWNRAM, c64-chess.cfg):
+   e' il primo tratto di XRAM2, che si sposta in su. Il CODE sotto $8800
+   non ha piu' spazio, questa SI' e il file PRG resta lineare sotto $A000
+   (cresce solo dei byte della regione). Il pawnKey e la cache stanno in
+   XSEG; le funzioni qui sono chiamate da evaluate/refresh (mai dallo
+   schermo) come gia' fanno repetition_count/fifty_moves in EVALCODE.
+   I pragma sono ignorati da gcc (solo warning su PC). */
+#pragma code-name(push, "PWNCODE")
+#pragma rodata-name(push, "PWNCODE")
+
+/* bonus pedone passato per traversa di avanzamento (bianco: r = 1..6,
+   nero: 7 - r): cresce veloce vicino alla promessa, 0 sulle traverse
+   impossibili per un pedone. dblPen/isoPen indicizzate per numero di
+   pedoni: raddoppiati -12 per pedone in eccesso, isolati -14 a pedone */
+static const s8 passBonus[8] = { 0, 2, 6, 14, 28, 50, 80, 0 };
+static const s8 dblPen[8]    = { 0, 12, 24, 36, 48, 60, 72, 84 };
+static const s8 isoPen[9]    = { 0, 14, 28, 42, 56, 70, 84, 98, 112 };
+
+static s16 pawn_calc(void)
+{
+    u8 f, r, s, p;
+    s16 v;
+
+    for (f = 0; f < 10; f++) {
+        pwWCnt[f] = 0; pwBCnt[f] = 0;
+        pwWTop[f] = 0; pwBBot[f] = 8;
+    }
+    /* una colonna alla volta: il bianco piu' spinto e' l'ultimo visto
+       (le traverse crescono), il nero piu' avanzato e' il primo visto */
+    for (f = 0; f < 8; f++) {
+        pwW = 0; pwB = 0; pwWt = 0; pwBb = 8;
+        for (r = 0, s = f; r < 8; r++, s += 16) {
+            p = board[s];
+            if (!p || PT(p) != PAWN) continue;
+            if (PC(p) == WHITE) { pwW++; pwWt = r; }
+            else { if (pwB == 0) pwBb = r; pwB++; }
+        }
+        pwWCnt[f + 1] = pwW; pwBCnt[f + 1] = pwB;
+        pwWTop[f + 1] = pwWt; pwBBot[f + 1] = pwBb;
+    }
+    /* penalita' e passati nella stessa passata: il bianco in colonna f
+       alla traversa r e' passato se non esiste pedone nero (traversa < r)
+       in f-1..f+1, cioe' pwBBot >= r su tutte; per il nero vale il
+       simmetrico con pwWTop <= r. Bonus solo al pedone piu' avanzato */
+    v = 0;
+    for (f = 1; f < 9; f++) {
+        r = pwWTop[f];
+        if (pwWCnt[f]) {
+            v = (s16)(v - dblPen[pwWCnt[f] - 1]);
+            if (pwWCnt[f - 1] == 0 && pwWCnt[f + 1] == 0)
+                v = (s16)(v - isoPen[pwWCnt[f]]);
+            if (pwBBot[f - 1] >= r && pwBBot[f] >= r && pwBBot[f + 1] >= r)
+                v = (s16)(v + passBonus[r]);
+        }
+        r = pwBBot[f];
+        if (pwBCnt[f]) {
+            v = (s16)(v + dblPen[pwBCnt[f] - 1]);
+            if (pwBCnt[f - 1] == 0 && pwBCnt[f + 1] == 0)
+                v = (s16)(v + isoPen[pwBCnt[f]]);
+            if (pwWTop[f - 1] <= r && pwWTop[f] <= r && pwWTop[f + 1] <= r)
+                v = (s16)(v - passBonus[7 - r]);
+        }
+    }
+    return v;
+}
+
+/* cache a 8 voci indicizzata dal pawnKey: il punteggio dipende solo dalla
+   struttura pedoni, quindi ogni struttura si calcola una volta per ricerca
+   anche se evaluate() gira a migliaia di foglie */
+static s16 pawn_struct(void)
+{
+    u8 i;
+    s16 v;
+
+    for (i = 0; i < 8; i++)
+        if (pawnCache[i][0] == pawnKey)
+            return (s16)pawnCache[i][1];
+    v = pawn_calc();
+    pawnCache[pawnCi][0] = pawnKey;
+    pawnCache[pawnCi][1] = (u16)v;
+    pawnCi = (u8)((pawnCi + 1) & 7);
+    return v;
+}
+
+void refresh_eval(void)
+{
+    u8 rank, file, sq, p, t, i;
+
+    evalWhite = 0;
+    npm = 0;
+    pawnKey = 0;
+    for (rank = 0; rank < 8; rank++)
+        for (file = 0; file < 8; file++) {
+            sq = (u8)((rank << 4) | file);
+            p = board[sq];
+            if (!p) continue;
+            evalWhite = (s16)(evalWhite + pval(p, sq));
+            t = PT(p);
+            if (t != PAWN && t != KING) npm = (s16)(npm + pieceVal[t]);
+            else if (t == PAWN) pawnKey ^= zPiece[p][sq64[sq]];
+        }
+    /* cache invalidata con chiavi impossibili rispetto al pawnKey
+       corrente: nessun falso hit dopo setup, new_game o undo di coppia */
+    for (i = 0; i < 8; i++) pawnCache[i][0] = (u16)(pawnKey ^ 0xFFFFu);
+    pawnCi = 0;
+}
+
+#pragma rodata-name(pop)
+#pragma code-name(pop)
+
+/* ------------------------------------------------------------------ */
 /* valutazione                                                         */
 /* ------------------------------------------------------------------ */
 
@@ -1015,6 +1156,8 @@ s16 evaluate(void)
     VLOCAL u8 iw, ib;
 
     v = evalWhite;
+
+    v = (s16)(v + pawn_struct());
 
     if (npm <= 1300) {
         iw = (u8)(sq64[kingSq[WHITE]] ^ 0x38);
@@ -1394,10 +1537,16 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
         if (best > alpha) alpha = best;
         if (alpha >= beta) {
             if (quiet) {                    /* killer e history: solo tranquille */
+                /* history limitata: l'incremento netto e' bonus - v/4, cosi'
+                   il valore si assesta verso 4*bonus senza incollarsi al
+                   tetto come la vecchia saturazione (a depth 8 il bonus 64
+                   esauriva la scala 0..90 in due tagli). Nessuna moltiplica
+                   o divisione: solo shift */
                 u8 pc2 = board[M_FROM(m)];
-                u16 h = (u16)(histTab[pc2][sq64[M_TO(m)]] +
-                              (int)(dd + 1) * (int)(dd + 1));
-                histTab[pc2][sq64[M_TO(m)]] = (u8)((h > 90) ? 90 : h);
+                u8 *hp = &histTab[pc2][sq64[M_TO(m)]];
+                s16 hv = (s16)((s16)*hp + (s16)((dd + 1) * (dd + 1))
+                               - (s16)(*hp >> 2));
+                *hp = (u8)((hv > 90) ? 90 : hv);
                 killer[ply][1] = killer[ply][0];
                 killer[ply][0] = m;
             }

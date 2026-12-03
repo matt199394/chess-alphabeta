@@ -17,10 +17,11 @@ build.
   strength of each engine separately (AI 1 = white, AI 2 = black). The last
   item, **HIRES/MULTICOLOR**, switches the piece style at runtime: in
   multicolor mode the piece glyphs are converted on the fly from the
-  hi-res ones and written back into the same charset slots, and the
-  VIC-II MCM bit is set — bodies get the `$D022`/`$D023` colors, the
-  checkerboard becomes blue/cyan, the cursor green and the AI's last
-  move red, since multicolor cells only accept colors 0–7.
+  solid hi-res ones and written back into the same charset slots, and
+  the VIC-II MCM bit is set — both armies are solid (white pieces from
+  `$D022`, black from `$D023`), the checkerboard becomes blue/cyan,
+  the cursor green and the AI's last move red, since multicolor cells
+  only accept colors 0–7.
 - **CUSTOM** position editor: an empty board where the cursor (joystick or
   CRSR keys) places any piece on any square with FIRE (empty → white pieces →
   black pieces), `C` clears the board, `T` picks the side to move, `S` starts

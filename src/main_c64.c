@@ -163,9 +163,12 @@ static u8 mc_byte(u8 h, u8 body)
 }
 
 /* prepara i glifi dei pezzi nel charset (glyph 64-171). Gli hires si
- * ricopiano dall'immagine CHARDAT; gli MC si convertono al volo dagli
- * stessi dati e vengono scritti negli stessi slot, cosi' non servono
- * ne' dati MC nel PRG ne' un buffer di backup in RAM (XSEG e' pieno). */
+ * ricopiano dall'immagine CHARDAT; gli MC si convertono al volo
+ * dall'arte SOLIDA dei glifi neri (64-117): neri con corpo $D023 e
+ * bianchi pieni con corpo $D022 ($D022/$D023), entrambi sulla
+ * scacchiera visibile (coppia 11 = color RAM). Convertendo anche i
+ * bianchi dall'arte solida, i glifi "a contorno" (che in MC risultereb
+ * blocchi del colore della casa con una linea bianca) non si usano. */
 static void pieces_load(void)
 {
     const u8 *src = charset_img + 64 * 8;
@@ -177,9 +180,11 @@ static void pieces_load(void)
         return;
     }
     for (g = 0; g < 108; g++) {
+        const u8 *s = (g < 54) ? src + g * 8 : src + (g - 54) * 8;
+
         body = (g >= 54) ? 0x55 : 0xAA;   /* prima i neri, poi i bianchi */
         for (b = 0; b < 8; b++)
-            dst[g * 8 + b] = mc_byte(src[g * 8 + b], body);
+            dst[g * 8 + b] = mc_byte(s[b], body);
     }
 }
 
@@ -1148,13 +1153,14 @@ static void menu_draw(u8 cur)
     put_item(20, (u8)(cur == 12), mcMode ? "MULTICOLOR" : "HIRES", COLOR_WHITE);
 }
 
-/* intestazioni del pannello menu (menu_run e ritorno dai credits) */
+/* intestazioni del pannello menu (menu_run e ritorno dai credits);
+   una riga vuota tra l'ultima voce (HIRES/MULTICOLOR) e i tasti */
 static void menu_headers(void)
 {
     scr_puts(0, 2, "TIME", COLOR_WHITE);
     scr_puts(0, 10, "COLOR", COLOR_WHITE);
-    scr_puts(0, 21, "JOY/CRSR FIRE", COLOR_WHITE);
-    scr_puts(0, 22, "Q:MENU", COLOR_WHITE);
+    scr_puts(0, 22, "JOY/CRSR FIRE", COLOR_WHITE);
+    scr_puts(0, 23, "Q:MENU", COLOR_WHITE);
 }
 
 /* credits e help usano tutto lo schermo: al ritorno ridisegna il menu */

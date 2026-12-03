@@ -1,10 +1,44 @@
 #!/usr/bin/env python3
-"""Match: Colossus Chess 2026 (UCI, /tmp/colossus) vs Chess 2026 (harness C64, chess.c).
-5 s/mossa per entrambi. Log SAN + PGN."""
-import subprocess, sys, time, re, chess, chess.pgn
+"""Match: Colossus Chess 2026 (UCI) vs Chess 2026 (harness PC del chess.c C64).
 
-MOVETIME_MS = 5000
-GAME_FILE = sys.argv[1] if len(sys.argv) > 1 else "/workspace/match/game1.pgn"
+Uso:
+  python3 driver.py <pgn> [--c64-white] [--movetime MS] [--adj-ply N] [--adj-cp CP]
+
+Ambiente:
+  HARNESS   percorso dell'harness (default /tmp/match/c64harness)
+  DUMP_SYNC se impostata, verifica a ogni ply che la posizione dell'harness
+            coincida con quella di python-chess (board, lato, arrocco, re)
+
+Colossus pensa --movetime millisecondi per mossa. Il log viene flushato a ogni
+ply; l'adjudicazione chiude la partita quando il vantaggio di materiale supera
+--adj-cp centipioni dopo --adj-ply semimosse.
+
+Emulazione C64: l'harness limita la ricerca a C64_NPS * movetime nodi
+(export C64_NPS, default 400), per simulare la velocita' del C64 reale.
+"""
+import subprocess, sys, time, os, chess, chess.pgn
+
+def argval(flag, default):
+    a = sys.argv[2:]
+    if flag in a:
+        return a[a.index(flag) + 1]
+    return default
+
+MOVETIME_MS = int(argval("--movetime", "5000"))
+ADJ_PLY = int(argval("--adj-ply", "50"))
+ADJ_CP = int(argval("--adj-cp", "500"))
+GAME_FILE = sys.argv[1] if len(sys.argv) > 1 else "/tmp/match/game.pgn"
+HARNESS = os.environ.get("HARNESS", "/tmp/match/c64harness")
+
+def material(board):
+    """materiale (bianco - nero) in centipioni, pedone=100."""
+    val = {chess.PAWN: 100, chess.KNIGHT: 300, chess.BISHOP: 300,
+           chess.ROOK: 500, chess.QUEEN: 900}
+    m = 0
+    for sq, pc in board.piece_map().items():
+        v = val.get(pc.piece_type, 0)
+        m += v if pc.color == chess.WHITE else -v
+    return m
 
 def colossus_is_white():
     return "--c64-white" not in sys.argv[2:]
@@ -44,7 +78,7 @@ class Colossus:
 
 class C64:
     def __init__(self):
-        self.p = subprocess.Popen(["/workspace/match/c64harness"],
+        self.p = subprocess.Popen([HARNESS],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   text=True, bufsize=1)
         self.cmd("new")
@@ -69,7 +103,8 @@ def play_game(col_white):
     col.newgame()
     names = {True: "Colossus Chess 2026", False: "Chess 2026 (C64 engine)"}
     log = open(GAME_FILE + ".log", "w")
-    log.write("Colossus Chess 2026 (white=%s) vs Chess 2026 C64 engine, 5s/mossa\n" % col_white)
+    log.write("Colossus Chess 2026 (white=%s) vs Chess 2026 C64 engine, %dms/mossa, cap C64 = %s nodi/s\n"
+              % (col_white, MOVETIME_MS, os.environ.get("C64_NPS", "400 (default harness)")))
     result = None
     reason = None
     while True:
@@ -77,6 +112,7 @@ def play_game(col_white):
         if (white_to_move == col_white):
             uci, dt = col.move(board)
             src = "COL"
+            tag = "best"
             mv = chess.Move.from_uci(uci)
             ok = mv in board.legal_moves
         else:
@@ -101,7 +137,6 @@ def play_game(col_white):
             if r != "ok":
                 log.write("C64 harness rejected %s (%s)\n" % (uci, r))
                 result = "1/2-1/2"; reason = "c64 rejected %s" % uci; break
-        import os
         if os.environ.get("DUMP_SYNC"):
             rows = []
             for r in range(7, -1, -1):
@@ -124,10 +159,11 @@ def play_game(col_white):
                 log.write("DESINC: ply=%d uci=%s\n want=%s | %s | K%s cast=%s\n  got=%s\n" % (
                     board.ply(), uci, board.board_fen(), board.fen().split()[1], want_kings, want_castle, fen))
                 result = "1/2-1/2"; reason = "position desync at ply %d after %s" % (board.ply(), uci); break
-        log.write("%2d. %-6s %-4s %-6s %6.1fs%s\n" % (
+        log.write("%2d. %-6s %-4s %-6s %6.1fs mat=%+d%s\n" % (
             board.fullmove_number, ("..." if not white_to_move else "") + san, src, uci, dt,
-            " [book]" if (src == "C64" and tag == "book") else ""))
-        print("%2d. %-8s %-4s %6.1fs" % (board.fullmove_number, san, src, dt), flush=True)
+            material(board), " [book]" if (src == "C64" and tag == "book") else ""))
+        log.flush()
+        print("%2d. %-8s %-4s %6.1fs mat=%+d" % (board.fullmove_number, san, src, dt, material(board)), flush=True)
         if board.is_game_over(claim_draw=True):
             if board.is_checkmate():
                 result = "1-0" if col_white else "0-1"; reason = "checkmate"
@@ -138,6 +174,11 @@ def play_game(col_white):
                           "50-move" if board.can_claim_fifty_moves() else
                           "insufficient material" if board.is_insufficient_material() else "game over")
             break
+        if board.ply() >= ADJ_PLY and abs(material(board)) >= ADJ_CP:
+            w = material(board) > 0
+            result = ("1-0" if col_white else "0-1") if w else ("0-1" if col_white else "1-0")
+            reason = "adjudicazione: materiale %+d cp al ply %d" % (material(board), board.ply())
+            break
     log.write("RESULT: %s (%s)\n" % (result, reason))
     log.close()
     print("RESULT:", result, "-", reason, flush=True)
@@ -147,7 +188,8 @@ def play_game(col_white):
     game.headers["White"] = names[True] if col_white else names[False]
     game.headers["Black"] = names[False] if col_white else names[True]
     game.headers["Result"] = result
-    game.headers["TimeControl"] = "5s/move"
+    game.headers["TimeControl"] = "%dms/move" % MOVETIME_MS
+    game.headers["Emulation"] = "C64_NPS=%s" % os.environ.get("C64_NPS", "400 (default)")
     node = game
     for mv in board.move_stack:
         node = node.add_variation(mv)
@@ -156,6 +198,6 @@ def play_game(col_white):
     return result, reason
 
 if __name__ == "__main__":
-    col_white = "--c64-white" not in sys.argv[2:]
-    res = play_game(col_white)
+    col_white = not ("--c64-white" in sys.argv[2:])
+    play_game(col_white)
     sys.exit(0)

@@ -1027,6 +1027,11 @@ s16 evaluate(void)
 /* regole di patta                                                     */
 /* ------------------------------------------------------------------ */
 
+/* repetition_count e fifty_moves stanno nel segmento EVALCODE
+   ($8F08-$8FFF, glyph 225-255 inutilizzati): il CODE e' pieno e queste
+   due funzioni sono chiamate solo da search/think, mai dallo schermo.
+   I pragma sono ignorati da gcc (solo warning su PC). */
+#pragma code-name(push, "EVALCODE")
 u8 repetition_count(void)
 {
     u8 i, cnt = 0;
@@ -1047,6 +1052,7 @@ u8 fifty_moves(void)
 {
     return (u8)(halfmove >= 100);
 }
+#pragma code-name(pop)
 
 u8 insufficient_material(void)
 {
@@ -1279,7 +1285,7 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
     s16 *sc;
     u8 n, i, k, kq, chk, legal = 0, svTok, ord, first = 1;
     u16 m;
-    s16 score, best = -EVAL_INF;
+    s16 score, best = -EVAL_INF, ev, fut;
     s8 dd;
 
     nodes++;
@@ -1299,6 +1305,14 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
     svTok = pinToken;
     if (chk) depth = (s8)(depth + 1);    /* estensione scacco */
     dd = (s8)(depth - 1);
+
+    /* reverse futility: con shallow depth, se la statica e' gia' sopra
+       beta di un buon margine la ricerca non puo' recuperare: taglia.
+       Solo fuori scacco e lontano dalle beta da matto. */
+    if (!chk && depth <= 3 && beta < EVAL_MATE - 200) {
+        ev = evaluate();
+        if (ev >= (s16)(beta + depth * 120)) return ev;
+    }
 
     /* null-move (R=2): con molto materiale non-pedone lo zugzwang e'
        remoto; esclude anche i nodei sotto scacco e le beta da matto */
@@ -1334,18 +1348,24 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
         if (kq > k + 1) sc[k + 1] = 95;
     }
     ord = k;
-    if (depth >= 3) {
-        /* ai nodi profondi ordina anche le tranquille con la history:
-           il costo della selezione e' ripagato dai tagli anticipati */
+    if (depth >= 2) {
+        /* dai nodi a depth 2 in su ordina anche le tranquille con la
+           history: il costo della selezione e' ripagato dai tagli */
         ord = n;
         for (i = kq; i < n; i++)
             sc[i] = (s16)histTab[board[M_FROM(list[i])]][sq64[M_TO(list[i])]];
     }
+    /* futility a depth 1: le tranquille che non recuperano il margine
+       non vengono prese in considerazione. Solo fuori scacco e solo
+       dopo aver giocato almeno una mossa legale (i verificatori di
+       matto/stallo restano corretti). */
+    fut = (!chk && depth == 1) ? (s16)(evaluate() + 200) : EVAL_INF;
     for (i = 0; i < n; i++) {
         u8 quiet, red;
 
         m = pick(list, sc, ord, i);
         quiet = (u8)(!is_tactical(m));  /* prima di make: legge board[] */
+        if (quiet && !chk && legal && fut <= alpha) continue;
         if (chk) {
             if (!push_legal(m)) continue;
         } else {

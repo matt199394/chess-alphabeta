@@ -7,6 +7,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include "chess.h"
 
 u16 book_probe(void); /* non dichiarata in chess.h */
@@ -27,9 +28,17 @@ static void move_uci(u16 m, char *out)
     if (M_PROMO(m)) { out[4] = pc[M_PROMO(m)]; out[5] = '\0'; }
 }
 
+/* Parametri via environment:
+ *   CHESS2026_MOVETIME  secondi per mossa (default 5)
+ *   C64_NPS             nodi/secondo simulati del C64: il limite di ricerca
+ *                       diventa nps*movetime (default 400). 0 = senza cap
+ *                       (velocita' PC, il motore arriva sempre a depth 8). */
+
 int main(void)
 {
     char line[256], uci[8];
+    int movetime = getenv("CHESS2026_MOVETIME") ? atoi(getenv("CHESS2026_MOVETIME")) : 5;
+    long nps = getenv("C64_NPS") ? atol(getenv("C64_NPS")) : 400;
     init_engine();
     new_game();
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -42,7 +51,42 @@ int main(void)
             char mv[16];
             if (sscanf(line + 4, "%15s", mv) != 1) { printf("illegal\n"); continue; }
             u16 m = parse_move(mv);
-            if (m == MOVE_NONE) printf("illegal\n");
+            if (m == MOVE_NONE) {
+                printf("illegal\n");
+#ifdef DIAG
+                {   /* diagnostica: FEN + legali al momento del rifiuto */
+                    u16 lst[MAXMOVES]; u8 n, i;
+                    int r, f, run = 0;
+                    for (r = 7; r >= 0; r--) {
+                        for (f = 0; f < 8; f++) {
+                            u8 p = board[r * 16 + f];
+                            if (!p) { run++; continue; }
+                            if (run) { fputc((char)('0' + run), stderr); run = 0; }
+                            { static const char t[8] = " PNBRQK?";
+                              char c = t[PT(p)]; if (PC(p)) c = (char)(c - 'A' + 'a'); fputc(c, stderr); }
+                        }
+                        if (run) { fputc((char)('0' + run), stderr); run = 0; }
+                        if (r) fputc('/', stderr);
+                    }
+                    fprintf(stderr, " DIAG %s %s [%s%s%s%s] K=%d/%d legali:", mv,
+                           side == 0 ? "w" : "b",
+                           castle & C_WK ? "K" : "", castle & C_WQ ? "Q" : "",
+                           castle & C_BK ? "k" : "", castle & C_BQ ? "q" : "",
+                           (int)kingSq[0], (int)kingSq[1]);
+                    n = legal_moves(lst);
+                    for (i = 0; i < n; i++) {
+                        char u[8];
+                        u[0] = (char)('a' + (M_FROM(lst[i]) & 7));
+                        u[1] = (char)('1' + (M_FROM(lst[i]) >> 4));
+                        u[2] = (char)('a' + (M_TO(lst[i]) & 7));
+                        u[3] = (char)('1' + (M_TO(lst[i]) >> 4));
+                        u[4] = 0;
+                        fprintf(stderr, " %s", u);
+                    }
+                    fprintf(stderr, "\n");
+                }
+#endif
+            }
             else { commit_move(m); printf("ok\n"); }
         } else if (strncmp(line, "go", 2) == 0) {
             if (!has_legal_moves()) { printf("nomoves\n"); continue; }
@@ -53,10 +97,11 @@ int main(void)
                 printf("book %s\n", uci);
                 continue;
             }
-            thinkSeconds = 5;
+            thinkSeconds = (u8)(movetime + 30);  /* solo sicurezza: il cap vero sono i nodi */
             quiesceMax = 6;
             s16 score = 0;
-            m = think(8, 0, &score);
+            u32 cap = (nps > 0) ? (u32)nps * (u32)movetime : 0;
+            m = think(8, cap, &score);
             if (m == MOVE_NONE || m == THINK_ABORT) printf("nomove\n");
             else {
                 commit_move(m);

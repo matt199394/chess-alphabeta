@@ -13,7 +13,6 @@
 #include "chess.h"
 #include "book.h"
 #include "charset_img.h"
-#include "charset_mc.h"
 
 /* stato UI in XSEG: il BSS sotto $8800 e' scarso, questa RAM e' libera.
    E' una struct unica perche' XSEG NON viene azzerato dal crt0 (solo il
@@ -144,17 +143,43 @@ static u8 board_shade(u8 light)
     return light ? COLOR_GRAY3 : COLOR_GRAY1;
 }
 
-/* scambia i glifi dei pezzi nel charset: in MC i due set occupano gli
- * stessi slot degli hires (64-117 neri, 118-171 bianchi); gli hires si
- * ripristinano dall'immagine CHARDAT, cosi' non serve una copia di
- * backup in RAM */
+/* un byte hires (campo a bit 1, corpo a bit 0) -> byte multicolor: la
+   coppia 11 resta color RAM, la coppia mista diventa contorno ($D021),
+   la coppia 00 diventa il corpo (body: 0x55 = 01 bianchi, 0xAA = 10
+   neri). body ha le due bit di ogni coppia uguali, quindi body & mask
+   e' gia' la coppia allineata. */
+static u8 mc_byte(u8 h, u8 body)
+{
+    u8 out = 0, m = 0xC0, i, pair;
+
+    for (i = 0; i < 4; i++) {
+        pair = (u8)(h & m);
+        if (pair == 0)       pair = (u8)(body & m);
+        else if (pair != m)  pair = 0;
+        out |= pair;
+        m >>= 2;
+    }
+    return out;
+}
+
+/* prepara i glifi dei pezzi nel charset (glyph 64-171). Gli hires si
+ * ricopiano dall'immagine CHARDAT; gli MC si convertono al volo dagli
+ * stessi dati e vengono scritti negli stessi slot, cosi' non servono
+ * ne' dati MC nel PRG ne' un buffer di backup in RAM (XSEG e' pieno). */
 static void pieces_load(void)
 {
-    if (mcMode) {
-        memcpy((void *)(CHR_BASE + 64 * 8),  glyph_mc[1][0][0], 54 * 8);
-        memcpy((void *)(CHR_BASE + 118 * 8), glyph_mc[0][0][0], 54 * 8);
-    } else {
-        memcpy((void *)(CHR_BASE + 64 * 8), charset_img + 64 * 8, 108 * 8);
+    const u8 *src = charset_img + 64 * 8;
+    u8 *dst = (u8 *)(CHR_BASE + 64 * 8);
+    u8 g, b, body;
+
+    if (!mcMode) {
+        memcpy(dst, src, 108 * 8);
+        return;
+    }
+    for (g = 0; g < 108; g++) {
+        body = (g >= 54) ? 0x55 : 0xAA;   /* prima i neri, poi i bianchi */
+        for (b = 0; b < 8; b++)
+            dst[g * 8 + b] = mc_byte(src[g * 8 + b], body);
     }
 }
 

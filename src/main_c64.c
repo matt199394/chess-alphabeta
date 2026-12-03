@@ -1050,9 +1050,9 @@ static void menu_draw(u8 cur)
     for (i = 0; i < 5; i++)
         put_item((u8)(4 + i), (u8)(i == cur), lvName[i],
                  (u8)(level == i ? COLOR_YELLOW : COLOR_WHITE));
-    put_item(11, (u8)(cur == 5), "WHITE",
+    put_item(12, (u8)(cur == 5), "WHITE",
              (u8)(human == WHITE ? COLOR_YELLOW : COLOR_WHITE));
-    put_item(12, (u8)(cur == 6), "BLACK",
+    put_item(13, (u8)(cur == 6), "BLACK",
              (u8)(human == BLACK ? COLOR_YELLOW : COLOR_WHITE));
     put_item(15, (u8)(cur == 7), "PLAY", COLOR_WHITE);
     put_item(16, (u8)(cur == 8), "AI VS AI", COLOR_WHITE);
@@ -1065,7 +1065,7 @@ static void menu_draw(u8 cur)
 static void menu_headers(void)
 {
     scr_puts(0, 2, "TIME", COLOR_WHITE);
-    scr_puts(0, 9, "COLOR", COLOR_WHITE);
+    scr_puts(0, 10, "COLOR", COLOR_WHITE);
     scr_puts(0, 21, "JOY/CRSR FIRE", COLOR_WHITE);
     scr_puts(0, 22, "Q:MENU", COLOR_WHITE);
 }
@@ -1087,10 +1087,10 @@ static void ai_menu_draw(u8 cur)
     for (i = 0; i < 5; i++) {
         put_item((u8)(6 + i), (u8)(i == cur), lvName[i],
                  (u8)(ai1Level == i ? COLOR_YELLOW : COLOR_WHITE));
-        put_item((u8)(12 + i), (u8)(i + 5 == cur), lvName[i],
+        put_item((u8)(14 + i), (u8)(i + 5 == cur), lvName[i],
                  (u8)(ai2Level == i ? COLOR_YELLOW : COLOR_WHITE));
     }
-    put_item(18, (u8)(cur == 10), "START", COLOR_WHITE);
+    put_item(20, (u8)(cur == 10), "START", COLOR_WHITE);
 }
 
 static u8 ai_menu(void)
@@ -1100,8 +1100,8 @@ static u8 ai_menu(void)
 
     scr_clear();
     scr_puts(16, 2, "AI VS AI", COLOR_YELLOW);
-    scr_puts(2, 5, "AI 1 (WHITE)", COLOR_WHITE);
-    scr_puts(2, 11, "AI 2 (BLACK)", COLOR_WHITE);
+    scr_puts(2, 4, "AI 1 (WHITE)", COLOR_WHITE);
+    scr_puts(2, 12, "AI 2 (BLACK)", COLOR_WHITE);
     ai_menu_draw(cur);
     scr_puts(0, 21, "JOY/CRSR FIRE", COLOR_WHITE);
     scr_puts(0, 22, "Q:BACK", COLOR_WHITE);

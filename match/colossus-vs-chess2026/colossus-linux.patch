@@ -1,0 +1,802 @@
+diff --git a/ColossusChess/BitBoard.cpp b/ColossusChess/BitBoard.cpp
+index 13debbd..96f9d0d 100644
+--- a/ColossusChess/BitBoard.cpp
++++ b/ColossusChess/BitBoard.cpp
+@@ -8,13 +8,13 @@
+ 
+ // Basic population count and bitscan routines
+ 
+-__forceinline uint32_t BitScanForwardPOPCNT(uint64_t bb)
++uint32_t BitScanForwardPOPCNT(uint64_t bb)
+ {
+ 	assert(bb != 0);
+ 	return (uint32_t)__popcnt64((bb & (0 - bb)) - 1);
+ }
+ 
+-__forceinline uint32_t BitScanForwardBSF(uint64_t bb)
++uint32_t BitScanForwardBSF(uint64_t bb)
+ {
+ 	assert(bb != 0);
+ 	unsigned long _Index;
+@@ -22,13 +22,13 @@ __forceinline uint32_t BitScanForwardBSF(uint64_t bb)
+ 	return (uint32_t)_Index;
+ }
+ 
+-__forceinline uint32_t BitScanForwardTZCNT(uint64_t bb) // Fastest
++uint32_t BitScanForwardTZCNT(uint64_t bb) // Fastest
+ {
+ 	assert(bb != 0);
+ 	return (uint32_t)_tzcnt_u64(bb);
+ }
+ 
+-__forceinline uint32_t BitScanReverseBSR(uint64_t bb)
++uint32_t BitScanReverseBSR(uint64_t bb)
+ {
+ 	assert(bb != 0);
+ 	unsigned long _Index;
+@@ -36,13 +36,13 @@ __forceinline uint32_t BitScanReverseBSR(uint64_t bb)
+ 	return (uint32_t)_Index;
+ }
+ 
+-__forceinline uint32_t BitScanReverseLZCNT(uint64_t bb) // Fastest
++uint32_t BitScanReverseLZCNT(uint64_t bb) // Fastest
+ {
+ 	assert(bb != 0);
+ 	return (uint32_t)(63 - _lzcnt_u64(bb));
+ }
+ 
+-__forceinline int poplsb(uint64_t *bb) {
++int poplsb(uint64_t *bb) {
+ 	int lsb = GetLS1BIndex(*bb);
+ 	*bb &= *bb - 1;
+ 	return lsb;
+@@ -51,86 +51,86 @@ __forceinline int poplsb(uint64_t *bb) {
+ //----------------------------------------------------------------------------------------------------
+ 
+ // Bitboard manipulation routines (compass points are from white's perspective)
+-inline uint64_t Rank(int square) { return  0xffULL << (square & 56); }
+-inline uint64_t File(int square) { return 0x0101010101010101ULL << (square & 7); }
+-inline uint64_t LeftDiagonal(int square) { const uint64_t longDiagonal = 0x0102040810204080ULL; int diagonal = 56 - 8 * (square & 7) - (square & 56); int north = -diagonal & (diagonal >> 31); int south = diagonal & (-diagonal >> 31); return (longDiagonal >> south) << north; }
+-inline uint64_t RightDiagonal(int square) { const uint64_t longDiagonal = 0x8040201008040201ULL; int diagonal = 8 * (square & 7) - (square & 56); int north = -diagonal & (diagonal >> 31); int south = diagonal & (-diagonal >> 31); return (longDiagonal >> south) << north; }
+-
+-inline uint64_t North(uint64_t bb) { return  bb << 8; }
+-inline uint64_t South(uint64_t bb) { return  bb >> 8; }
+-inline uint64_t East(uint64_t bb) { return (bb << 1) & NotFileABB; }
+-inline uint64_t West(uint64_t bb) { return (bb >> 1) & NotFileHBB; }
+-inline uint64_t NorthEast(uint64_t bb) { return (bb << 9) & NotFileABB; }
+-inline uint64_t NorthWest(uint64_t bb) { return (bb << 7) & NotFileHBB; }
+-inline uint64_t SouthEast(uint64_t bb) { return (bb >> 7) & NotFileABB; }
+-inline uint64_t SouthWest(uint64_t bb) { return (bb >> 9) & NotFileHBB; }
+-
+-inline uint64_t NorthFill(uint64_t bb) { bb |= (bb << 8); bb |= (bb << 16); bb |= (bb << 32); return bb; }
+-inline uint64_t SouthFill(uint64_t bb) { bb |= (bb >> 8); bb |= (bb >> 16); bb |= (bb >> 32); return bb; }
+-inline uint64_t EastFill(uint64_t bb) { const uint64_t pr0 = ~FileABB; const uint64_t pr1 = pr0 & (pr0 << 1); const uint64_t pr2 = pr1 & (pr1 << 2); bb |= pr0 & (bb << 1); bb |= pr1 & (bb << 2); bb |= pr2 & (bb << 4); return bb; }
+-inline uint64_t WestFill(uint64_t bb) { const uint64_t pr0 = ~FileHBB; const uint64_t pr1 = pr0 & (pr0 >> 1); const uint64_t pr2 = pr1 & (pr1 >> 2); bb |= pr0 & (bb >> 1); bb |= pr1 & (bb >> 2); bb |= pr2 & (bb >> 4); return bb; }
+-inline uint64_t NorthEastFill(uint64_t bb) { const uint64_t pr0 = ~FileABB; const uint64_t pr1 = pr0 & (pr0 << 9);  const uint64_t pr2 = pr1 & (pr1 << 18); bb |= pr0 & (bb << 9); bb |= pr1 & (bb << 18); bb |= pr2 & (bb << 36); return bb; }
+-inline uint64_t NorthWestFill(uint64_t bb) { const uint64_t pr0 = ~FileHBB; const uint64_t pr1 = pr0 & (pr0 << 7); const uint64_t pr2 = pr1 & (pr1 << 14); bb |= pr0 & (bb << 7); bb |= pr1 & (bb << 14); bb |= pr2 & (bb << 28); return bb; }
+-inline uint64_t SouthEastFill(uint64_t bb) { const uint64_t pr0 = ~FileABB; const uint64_t pr1 = pr0 & (pr0 >> 7);  const uint64_t pr2 = pr1 & (pr1 >> 14); bb |= pr0 & (bb >> 7); bb |= pr1 & (bb >> 14); bb |= pr2 & (bb >> 28); return bb; }
+-inline uint64_t SouthWestFill(uint64_t bb) { const uint64_t pr0 = ~FileHBB; const uint64_t pr1 = pr0 & (pr0 >> 9); const uint64_t pr2 = pr1 & (pr1 >> 18); bb |= pr0 & (bb >> 9); bb |= pr1 & (bb >> 18); bb |= pr2 & (bb >> 36); return bb; }
+-
+-inline uint64_t EastNorthFill(uint64_t bb) { return East(NorthFill(bb)); }
+-inline uint64_t WestNorthFill(uint64_t bb) { return West(NorthFill(bb)); }
+-inline uint64_t EastSouthFill(uint64_t bb) { return East(SouthFill(bb)); }
+-inline uint64_t WestSouthFill(uint64_t bb) { return West(SouthFill(bb)); }
+-
+-inline uint64_t NorthSpan(uint64_t bb) { return North(NorthFill(bb)); }
+-inline uint64_t SouthSpan(uint64_t bb) { return South(SouthFill(bb)); }
+-inline uint64_t EastNorthSpan(uint64_t bb) { return East(NorthSpan(bb)); }
+-inline uint64_t WestNorthSpan(uint64_t bb) { return West(NorthSpan(bb)); }
+-inline uint64_t EastSouthSpan(uint64_t bb) { return East(SouthSpan(bb)); }
+-inline uint64_t WestSouthSpan(uint64_t bb) { return West(SouthSpan(bb)); }
+-
+-inline uint64_t FileFill(uint64_t bb) { return NorthFill(bb) | SouthFill(bb); }
+-inline uint64_t EastFileFill(uint64_t bb) { return East(FileFill(bb)); }
+-inline uint64_t WestFileFill(uint64_t bb) { return West(FileFill(bb)); }
+-
+-inline uint64_t noNeighborOnEastFile(uint64_t bb) { return bb & ~WestFileFill(bb); }
+-inline uint64_t noNeighborOnWestFile(uint64_t bb) { return bb & ~EastFileFill(bb); }
+-
+-inline uint64_t isolanis(uint64_t bb) { return noNeighborOnEastFile(bb) & noNeighborOnWestFile(bb); }
+-inline uint64_t halfIsolanis(uint64_t bb) { return noNeighborOnEastFile(bb) ^ noNeighborOnWestFile(bb); }
+-inline uint64_t openSide1(uint64_t side1Pawns, uint64_t side2Pawns) { return side1Pawns & ~SouthSpan(side2Pawns); }
+-inline uint64_t openSide2(uint64_t side2Pawns, uint64_t side1Pawns) { return side2Pawns & ~NorthSpan(side1Pawns); }
+-inline uint64_t backwardSide1(uint64_t side1Pawns, uint64_t side2Pawns) {
++uint64_t Rank(int square) { return  0xffULL << (square & 56); }
++uint64_t File(int square) { return 0x0101010101010101ULL << (square & 7); }
++uint64_t LeftDiagonal(int square) { const uint64_t longDiagonal = 0x0102040810204080ULL; int diagonal = 56 - 8 * (square & 7) - (square & 56); int north = -diagonal & (diagonal >> 31); int south = diagonal & (-diagonal >> 31); return (longDiagonal >> south) << north; }
++uint64_t RightDiagonal(int square) { const uint64_t longDiagonal = 0x8040201008040201ULL; int diagonal = 8 * (square & 7) - (square & 56); int north = -diagonal & (diagonal >> 31); int south = diagonal & (-diagonal >> 31); return (longDiagonal >> south) << north; }
++
++uint64_t North(uint64_t bb) { return  bb << 8; }
++uint64_t South(uint64_t bb) { return  bb >> 8; }
++uint64_t East(uint64_t bb) { return (bb << 1) & NotFileABB; }
++uint64_t West(uint64_t bb) { return (bb >> 1) & NotFileHBB; }
++uint64_t NorthEast(uint64_t bb) { return (bb << 9) & NotFileABB; }
++uint64_t NorthWest(uint64_t bb) { return (bb << 7) & NotFileHBB; }
++uint64_t SouthEast(uint64_t bb) { return (bb >> 7) & NotFileABB; }
++uint64_t SouthWest(uint64_t bb) { return (bb >> 9) & NotFileHBB; }
++
++uint64_t NorthFill(uint64_t bb) { bb |= (bb << 8); bb |= (bb << 16); bb |= (bb << 32); return bb; }
++uint64_t SouthFill(uint64_t bb) { bb |= (bb >> 8); bb |= (bb >> 16); bb |= (bb >> 32); return bb; }
++uint64_t EastFill(uint64_t bb) { const uint64_t pr0 = ~FileABB; const uint64_t pr1 = pr0 & (pr0 << 1); const uint64_t pr2 = pr1 & (pr1 << 2); bb |= pr0 & (bb << 1); bb |= pr1 & (bb << 2); bb |= pr2 & (bb << 4); return bb; }
++uint64_t WestFill(uint64_t bb) { const uint64_t pr0 = ~FileHBB; const uint64_t pr1 = pr0 & (pr0 >> 1); const uint64_t pr2 = pr1 & (pr1 >> 2); bb |= pr0 & (bb >> 1); bb |= pr1 & (bb >> 2); bb |= pr2 & (bb >> 4); return bb; }
++uint64_t NorthEastFill(uint64_t bb) { const uint64_t pr0 = ~FileABB; const uint64_t pr1 = pr0 & (pr0 << 9);  const uint64_t pr2 = pr1 & (pr1 << 18); bb |= pr0 & (bb << 9); bb |= pr1 & (bb << 18); bb |= pr2 & (bb << 36); return bb; }
++uint64_t NorthWestFill(uint64_t bb) { const uint64_t pr0 = ~FileHBB; const uint64_t pr1 = pr0 & (pr0 << 7); const uint64_t pr2 = pr1 & (pr1 << 14); bb |= pr0 & (bb << 7); bb |= pr1 & (bb << 14); bb |= pr2 & (bb << 28); return bb; }
++uint64_t SouthEastFill(uint64_t bb) { const uint64_t pr0 = ~FileABB; const uint64_t pr1 = pr0 & (pr0 >> 7);  const uint64_t pr2 = pr1 & (pr1 >> 14); bb |= pr0 & (bb >> 7); bb |= pr1 & (bb >> 14); bb |= pr2 & (bb >> 28); return bb; }
++uint64_t SouthWestFill(uint64_t bb) { const uint64_t pr0 = ~FileHBB; const uint64_t pr1 = pr0 & (pr0 >> 9); const uint64_t pr2 = pr1 & (pr1 >> 18); bb |= pr0 & (bb >> 9); bb |= pr1 & (bb >> 18); bb |= pr2 & (bb >> 36); return bb; }
++
++uint64_t EastNorthFill(uint64_t bb) { return East(NorthFill(bb)); }
++uint64_t WestNorthFill(uint64_t bb) { return West(NorthFill(bb)); }
++uint64_t EastSouthFill(uint64_t bb) { return East(SouthFill(bb)); }
++uint64_t WestSouthFill(uint64_t bb) { return West(SouthFill(bb)); }
++
++uint64_t NorthSpan(uint64_t bb) { return North(NorthFill(bb)); }
++uint64_t SouthSpan(uint64_t bb) { return South(SouthFill(bb)); }
++uint64_t EastNorthSpan(uint64_t bb) { return East(NorthSpan(bb)); }
++uint64_t WestNorthSpan(uint64_t bb) { return West(NorthSpan(bb)); }
++uint64_t EastSouthSpan(uint64_t bb) { return East(SouthSpan(bb)); }
++uint64_t WestSouthSpan(uint64_t bb) { return West(SouthSpan(bb)); }
++
++uint64_t FileFill(uint64_t bb) { return NorthFill(bb) | SouthFill(bb); }
++uint64_t EastFileFill(uint64_t bb) { return East(FileFill(bb)); }
++uint64_t WestFileFill(uint64_t bb) { return West(FileFill(bb)); }
++
++uint64_t noNeighborOnEastFile(uint64_t bb) { return bb & ~WestFileFill(bb); }
++uint64_t noNeighborOnWestFile(uint64_t bb) { return bb & ~EastFileFill(bb); }
++
++uint64_t isolanis(uint64_t bb) { return noNeighborOnEastFile(bb) & noNeighborOnWestFile(bb); }
++uint64_t halfIsolanis(uint64_t bb) { return noNeighborOnEastFile(bb) ^ noNeighborOnWestFile(bb); }
++uint64_t openSide1(uint64_t side1Pawns, uint64_t side2Pawns) { return side1Pawns & ~SouthSpan(side2Pawns); }
++uint64_t openSide2(uint64_t side2Pawns, uint64_t side1Pawns) { return side2Pawns & ~NorthSpan(side1Pawns); }
++uint64_t backwardSide1(uint64_t side1Pawns, uint64_t side2Pawns) {
+ 	uint64_t stops = North(side1Pawns);
+ 	uint64_t side1AttackSpans = EastNorthSpan(side1Pawns) | WestNorthSpan(side1Pawns);
+ 	uint64_t side2Attacks = SouthEast(side2Pawns) | SouthWest(side2Pawns);
+ 	return South(stops & side2Attacks & ~side1AttackSpans);
+ }
+-inline uint64_t backwardSide2(uint64_t side2Pawns, uint64_t side1Pawns) {
++uint64_t backwardSide2(uint64_t side2Pawns, uint64_t side1Pawns) {
+ 	uint64_t stops = South(side2Pawns);
+ 	uint64_t side2AttackSpans = EastSouthSpan(side2Pawns) | WestSouthSpan(side2Pawns);
+ 	uint64_t side1Attacks = NorthEast(side1Pawns) | NorthWest(side1Pawns);
+ 	return North(stops & side1Attacks & ~side2AttackSpans);
+ }
+-inline uint64_t stragglerSide1(uint64_t side1Pawns, uint64_t side2Pawns) { return backwardSide1(side1Pawns, side2Pawns) & openSide1(side1Pawns, side2Pawns) & (Rank2BB | Rank3BB); }
+-inline uint64_t stragglerSide2(uint64_t side2Pawns, uint64_t side1Pawns) { return backwardSide2(side2Pawns, side1Pawns) & openSide2(side2Pawns, side1Pawns) & (Rank7BB | Rank6BB); }
++uint64_t stragglerSide1(uint64_t side1Pawns, uint64_t side2Pawns) { return backwardSide1(side1Pawns, side2Pawns) & openSide1(side1Pawns, side2Pawns) & (Rank2BB | Rank3BB); }
++uint64_t stragglerSide2(uint64_t side2Pawns, uint64_t side1Pawns) { return backwardSide2(side2Pawns, side1Pawns) & openSide2(side2Pawns, side1Pawns) & (Rank7BB | Rank6BB); }
+ 
+-inline uint64_t passedSide1(uint64_t wpawns, uint64_t bpawns) { // Modified so that doubled pawns don't count as two passed pawns
++uint64_t passedSide1(uint64_t wpawns, uint64_t bpawns) { // Modified so that doubled pawns don't count as two passed pawns
+ 	uint64_t allFrontSpans = SouthSpan(bpawns);
+ 	allFrontSpans |= East(allFrontSpans) | West(allFrontSpans);
+ 	return wpawns & ~allFrontSpans & ~SouthSpan(wpawns);
+ }
+-inline uint64_t passedSide2(uint64_t bpawns, uint64_t wpawns) {
++uint64_t passedSide2(uint64_t bpawns, uint64_t wpawns) {
+ 	uint64_t allFrontSpans = NorthSpan(wpawns);
+ 	allFrontSpans |= East(allFrontSpans) | West(allFrontSpans);
+ 	return bpawns & ~allFrontSpans & ~NorthSpan(bpawns);
+ }
+ 
+-inline uint64_t closedFiles(uint64_t bb1, uint64_t bb2) { return FileFill(bb1) & FileFill(bb2); }
+-inline uint64_t openFiles(uint64_t bb1, uint64_t bb2) { return ~FileFill(bb1) & ~FileFill(bb2); }
+-inline uint64_t halfOpenOrOpenFiles(uint64_t bb) { return ~FileFill(bb); }
+-inline uint64_t halfOpenFile(uint64_t bb1, uint64_t bb2) { return halfOpenOrOpenFiles(bb1) ^ openFiles(bb1, bb2); }
++uint64_t closedFiles(uint64_t bb1, uint64_t bb2) { return FileFill(bb1) & FileFill(bb2); }
++uint64_t openFiles(uint64_t bb1, uint64_t bb2) { return ~FileFill(bb1) & ~FileFill(bb2); }
++uint64_t halfOpenOrOpenFiles(uint64_t bb) { return ~FileFill(bb); }
++uint64_t halfOpenFile(uint64_t bb1, uint64_t bb2) { return halfOpenOrOpenFiles(bb1) ^ openFiles(bb1, bb2); }
+ 
+-inline uint8_t fileSet(uint64_t bb) { return (uint8_t)SouthFill(bb); }
++uint8_t fileSet(uint64_t bb) { return (uint8_t)SouthFill(bb); }
+ 
+-inline bool Aligned(int square1, int square2, int square3) { return LineListBB[square1][square2] & CreateBitboardFromSquare(square3); }
++bool Aligned(int square1, int square2, int square3) { return LineListBB[square1][square2] & CreateBitboardFromSquare(square3); }
+ 
+ //----------------------------------------------------------------------------------------------------
+ 
+@@ -180,13 +180,13 @@ uint64_t KnightAttacksBB(uint64_t knightSquareBB)
+ }
+ 
+ // Return a bitboard containing all the squares attacked by the pawn(s) in the provided bitboard
+-inline uint64_t Side0PawnAttacksBB(uint64_t pawnSquareBB)
++uint64_t Side0PawnAttacksBB(uint64_t pawnSquareBB)
+ {
+ 	return NorthEast(pawnSquareBB) | NorthWest(pawnSquareBB);
+ }
+ 
+ // Return a bitboard containing all the squares attacked by the pawn(s) in the provided bitboard
+-inline uint64_t Side1PawnAttacksBB(uint64_t pawnSquareBB)
++uint64_t Side1PawnAttacksBB(uint64_t pawnSquareBB)
+ {
+ 	return SouthEast(pawnSquareBB) | SouthWest(pawnSquareBB);
+ }
+@@ -380,7 +380,7 @@ const uint64_t BishopMagicMultipliers[64] = {
+ 
+ // Return a bitboard containing all the squares attacked by the rook on the provided square with the provided blockers
+ // This is used by the move generators
+-inline uint64_t RookAttacksBB(int square, uint64_t occupiedSquaresBB)
++uint64_t RookAttacksBB(int square, uint64_t occupiedSquaresBB)
+ {
+ #ifdef BMI2
+ 	return *(RookMagics[square].AttacksFancyPointer + _pext_u64(occupiedSquaresBB, RookMagics[square].InnerRay));
+@@ -394,7 +394,7 @@ inline uint64_t RookAttacksBB(int square, uint64_t occupiedSquaresBB)
+ 
+ // Return a bitboard containing all the squares attacked by the bishop on the provided square with the provided blockers
+ // This is used by the move generators
+-inline uint64_t BishopAttacksBB(int square, uint64_t occupiedSquaresBB)
++uint64_t BishopAttacksBB(int square, uint64_t occupiedSquaresBB)
+ {
+ #ifdef BMI2
+ 	return *(BishopMagics[square].AttacksFancyPointer + _pext_u64(occupiedSquaresBB, BishopMagics[square].InnerRay));
+@@ -497,7 +497,7 @@ uint64_t PermutationIndexToBB(int permutationIndex, int blockerPermutationBits,
+ 	return result;
+ }
+ 
+-inline uint64_t FlipVertical(uint64_t bb) {
++uint64_t FlipVertical(uint64_t bb) {
+ 	const uint64_t k1 = 0x00FF00FF00FF00FFULL;
+ 	const uint64_t k2 = 0x0000FFFF0000FFFFULL;
+ 	bb = ((bb >> 8) & k1) | ((bb & k1) << 8);
+diff --git a/ColossusChess/Brain.cpp b/ColossusChess/Brain.cpp
+index e8dde01..37acbd2 100644
+--- a/ColossusChess/Brain.cpp
++++ b/ColossusChess/Brain.cpp
+@@ -6,7 +6,7 @@
+ #include "Utilities.h"
+ #include "Brain.h"
+ //#include "SearchNormal.h"
+-#include "SYZYGYPYRRHIC\tbprobe.h"
++#include "SYZYGYPYRRHIC/tbprobe.h"
+ 
+ //----------------------------------------------------------------------------------------------------
+ 
+@@ -1036,6 +1036,7 @@ MoveWithScore_Struct* Brain::GenerateAllMovesOutOfCheck(int sideToMove, MoveWith
+ 	assert(PopulationCountX(enemyCheckersBB) >= 1);
+ 	if (PopulationCountX(enemyCheckersBB) > 1) // If in double-check then only king moves are possible
+ 		goto king;
++	{
+ 
+ 	// So we now know that enemyCheckersBB has only one bit set
+ 	// N.B. If we are in check a pinned piece cannot move at all
+@@ -1200,6 +1201,8 @@ MoveWithScore_Struct* Brain::GenerateAllMovesOutOfCheck(int sideToMove, MoveWith
+ 		ClearLS1B(rooksAndQueensBB);
+ 	}
+ 
++	}
++
+ 	// King
+ king:
+ 	attacksBB = KingAttacksBBList[kingSquare] & ~PiecesBB[sideToMove][AllPieces];
+@@ -1234,6 +1237,7 @@ uint32_t Brain::CountAllMovesOutOfCheck(int sideToMove)
+ 	assert(PopulationCountX(enemyCheckersBB) >= 1);
+ 	if (PopulationCountX(enemyCheckersBB) > 1) // If in double-check then only King moves are possible
+ 		goto king;
++	{
+ 
+ 	// So we now know that enemyCheckersBB has only one bit set
+ 	// N.B. If we are in check a pinned piece cannot move at all
+@@ -1368,6 +1372,8 @@ uint32_t Brain::CountAllMovesOutOfCheck(int sideToMove)
+ 		ClearLS1B(rooksAndQueensBB);
+ 	}
+ 
++	}
++
+ 	// King
+ king:
+ 	attacksBB = KingAttacksBBList[kingSquare] & ~PiecesBB[sideToMove][AllPieces];
+@@ -1403,6 +1409,7 @@ bool Brain::AnyMovesOutOfCheck(int sideToMove)
+ 	assert(PopulationCountX(enemyCheckersBB) >= 1);
+ 	if (PopulationCountX(enemyCheckersBB) > 1) // If in double-check then only King moves are possible
+ 		goto king;
++	{
+ 
+ 	// So we now know that enemyCheckersBB has only one bit set
+ 	// N.B. If we are in check a pinned piece cannot move at all
+@@ -1526,6 +1533,8 @@ bool Brain::AnyMovesOutOfCheck(int sideToMove)
+ 		ClearLS1B(rooksAndQueensBB);
+ 	}
+ 
++	}
++
+ 	// King
+ king:
+ 	attacksBB = KingAttacksBBList[kingSquare] & ~PiecesBB[sideToMove][AllPieces];
+diff --git a/ColossusChess/Engine.cpp b/ColossusChess/Engine.cpp
+index 5b012cb..cd94e9b 100644
+--- a/ColossusChess/Engine.cpp
++++ b/ColossusChess/Engine.cpp
+@@ -11,7 +11,7 @@
+ 
+ #include "Engine.h"
+ #include "Utilities.h"
+-#include "SYZYGYPYRRHIC\tbprobe.h"
++#include "SYZYGYPYRRHIC/tbprobe.h"
+ 
+ //----------------------------------------------------------------------------------------------------
+ 
+diff --git a/ColossusChess/NNUE.cpp b/ColossusChess/NNUE.cpp
+index e907af7..d9c7d6c 100644
+--- a/ColossusChess/NNUE.cpp
++++ b/ColossusChess/NNUE.cpp
+@@ -6,7 +6,7 @@
+ #include <vector>
+ #include <stdexcept>
+ 
+-#include "nnue.h"
++#include "NNUE.h"
+ #include "BitBoard.h"
+ #include "Engine.h"
+ #include "GlobalTypes.h"
+@@ -73,25 +73,34 @@ const int expectedNetworkSize = 197440; // 2 layers (for 3 layers/32 neurons thi
+ // Load the specified NNUE file
+ std::string NNUE::ReadNNUEFromFileChess768(std::string filename, int pieces, std::string& version)
+ {
++	fprintf(stderr, "DBG read %s pieces=%d\n", filename.c_str(), pieces);
+ 	FILE* file = nullptr;
+ 
++	fprintf(stderr, "DBG 0\n");
+ 	if (fopen_s(&file, filename.c_str(), "rb") != 0)
+ 		return "File not found";
++	fprintf(stderr, "DBG 1\n");
+ 
+ 	fseek(file, 0L, SEEK_END);
++	fprintf(stderr, "DBG 2\n");
+ 	long fileSize = ftell(file);
+ 	fseek(file, 0L, SEEK_SET);
++	fprintf(stderr, "DBG 3 size=%ld\n", fileSize);
+ 	if (fileSize != expectedNetworkSize)
+ 	{
+ 		fclose(file);
+ 		return "File size wrong";
+ 	}
+ 	
+-	Networks[pieces] = static_cast<int16_t*>(_aligned_malloc(expectedNetworkSize, 32)); // Ensure the memory block is 32-byte aligned (for the AVX2 code)
++	fprintf(stderr, "DBG a\n");
++	Networks[pieces] = static_cast<int16_t*>(_aligned_malloc(expectedNetworkSize, 32));
++	fprintf(stderr, "DBG b p=%p\n", (void*)Networks[pieces]);
+ 	std::fread(Networks[pieces], 1, expectedNetworkSize, file);
++	fprintf(stderr, "DBG c\n");
+ 	fclose(file);
+ 
+ 	SetNetworkPointers(pieces);
++	fprintf(stderr, "DBG setptr done pieces=%d\n", pieces);
+ 
+ 	//// Allocate feature weights array on the heap
+ 	////delete[] layer0WeightsChess768;
+@@ -113,6 +122,7 @@ std::string NNUE::ReadNNUEFromFileChess768(std::string filename, int pieces, std
+ 
+ 	// Ensure we've read everything correctly and that this is a Bullet trainer file! This should be 'bulletbullet...bu'
+ 	int tailLength = expectedNetworkSize - (LAYER0_WEIGHTS_COUNT_CHESS768 + LAYER0_BIASES_COUNT_CHESS768 + LAYER2_WEIGHTS_COUNT_CHESS768 + LAYER2_BIASES_COUNT_CHESS768) * 2;
++	fprintf(stderr, "DBG pieces=%d tail=%d\n", pieces, tailLength);
+ 	char tail[64]; // Bullet pads its network files to be a multiple of 64 bytes
+ 	tail[tailLength] = '\0';
+ 	memcpy(tail, Networks[pieces] + LAYER0_WEIGHTS_COUNT_CHESS768 + LAYER0_BIASES_COUNT_CHESS768 + LAYER2_WEIGHTS_COUNT_CHESS768 + LAYER2_BIASES_COUNT_CHESS768, tailLength);
+@@ -170,6 +180,7 @@ std::string NNUE::ReadNNUEFromResourceChess768(int pieces, std::string& version)
+ 	memcpy(Networks[pieces], data, expectedNetworkSize);
+ 
+ 	SetNetworkPointers(pieces);
++	fprintf(stderr, "DBG setptr done pieces=%d\n", pieces);
+ 
+ 
+ 
+@@ -187,6 +198,7 @@ std::string NNUE::ReadNNUEFromResourceChess768(int pieces, std::string& version)
+ 	//memcpy(&layer2BiasChess768, data + LAYER0_WEIGHTS_COUNT_CHESS768 + LAYER0_BIASES_COUNT_CHESS768 + LAYER2_WEIGHTS_COUNT_CHESS768, LAYER2_BIASES_COUNT_CHESS768 * 2);
+ 
+ 	int tailLength = expectedNetworkSize - (LAYER0_WEIGHTS_COUNT_CHESS768 + LAYER0_BIASES_COUNT_CHESS768 + LAYER2_WEIGHTS_COUNT_CHESS768 + LAYER2_BIASES_COUNT_CHESS768) * 2;
++	fprintf(stderr, "DBG pieces=%d tail=%d\n", pieces, tailLength);
+ 	char tail[64]; // Bullet pads its network files to be a multiple of 64 bytes
+ 	tail[tailLength] = '\0';
+ 	memcpy(tail, Networks[pieces] + LAYER0_WEIGHTS_COUNT_CHESS768 + LAYER0_BIASES_COUNT_CHESS768 + LAYER2_WEIGHTS_COUNT_CHESS768 + LAYER2_BIASES_COUNT_CHESS768, tailLength);
+diff --git a/ColossusChess/Polyglot.h b/ColossusChess/Polyglot.h
+index 6fc2d3c..480d8e3 100644
+--- a/ColossusChess/Polyglot.h
++++ b/ColossusChess/Polyglot.h
+@@ -7,7 +7,7 @@
+ #include "Engine.h"
+ #include "Utilities.h"
+ 
+-#  define U64(u) (u##ui64)
++#  define U64(u) (u##ULL)
+ 
+ class Polyglot
+ {
+diff --git a/ColossusChess/SYZYGYPYRRHIC/tbprobe.cpp b/ColossusChess/SYZYGYPYRRHIC/tbprobe.cpp
+index 0d6282f..fd4ced4 100644
+--- a/ColossusChess/SYZYGYPYRRHIC/tbprobe.cpp
++++ b/ColossusChess/SYZYGYPYRRHIC/tbprobe.cpp
+@@ -545,7 +545,7 @@ static const void *find_embedded_tb(const char *str, const char *suffix,	size_t
+ 
+ static int test_tb(const char *str, const char *suffix)
+ {
+-	size_t embeddedSize = test_embedded_tb(str, suffix);
++	size_t embeddedSize = 0; // Linux: nessuna TB incorporata
+ 	if (embeddedSize != 0)
+ 	{
+ 		if ((embeddedSize & 63) != 16) {
+diff --git a/ColossusChess/SearchMate.cpp b/ColossusChess/SearchMate.cpp
+index c9392f4..59ca9e3 100644
+--- a/ColossusChess/SearchMate.cpp
++++ b/ColossusChess/SearchMate.cpp
+@@ -14,7 +14,7 @@
+ #include "Brain.h"
+ #include "Utilities.h"
+ #include "SearchMate.h"
+-#include "SYZYGYPYRRHIC\tbprobe.h"
++#include "SYZYGYPYRRHIC/tbprobe.h"
+ 
+ //----------------------------------------------------------------------------------------------------
+ 
+diff --git a/ColossusChess/SearchNormal.cpp b/ColossusChess/SearchNormal.cpp
+index a983257..322521a 100644
+--- a/ColossusChess/SearchNormal.cpp
++++ b/ColossusChess/SearchNormal.cpp
+@@ -18,7 +18,7 @@
+ #include "UGI.h"
+ #include "Utilities.h"
+ #include "SearchNormal.h"
+-#include "SYZYGYPYRRHIC\tbprobe.h"
++#include "SYZYGYPYRRHIC/tbprobe.h"
+ #include "Polyglot.h"
+ 
+ //----------------------------------------------------------------------------------------------------
+@@ -3286,15 +3286,7 @@ uint32_t Normal::ComputeNormalWrapperInner()
+ 	// Error handling in C++ is woeful e.g. a null pointer dereference doesn't raise a C++ exception
+ 	// It does however raise a 'structured exception' through the OS
+ 	// To enable these to be passed into the code we have to change the project property 'Configuration Properties/C/C++/Code Generation/Enable C++ Exceptions' to 'Yes with SEH Exceptions (/EHa)'
+-	__try
+-	{
+-		ComputeNormalMT();
+-	}
+-	__except (EXCEPTION_EXECUTE_HANDLER)
+-	{
+-		// See https://learn.microsoft.com/en-us/windows/win32/debug/getexceptioncode
+-		result = GetExceptionCode();
+-	}
++	ComputeNormalMT();
+ 
+ 	ComputingMove = false;
+ 
+diff --git a/ColossusChess/SearchPerft.cpp b/ColossusChess/SearchPerft.cpp
+index a83f8c4..3565b2b 100644
+--- a/ColossusChess/SearchPerft.cpp
++++ b/ColossusChess/SearchPerft.cpp
+@@ -1444,7 +1444,7 @@ Perft::PerftResult_Struct Perft::ComputePerftMT(bool clearTT)
+ 		Output("info string Interrupted!");
+ 	else if (!PerftSilent)
+ 	{
+-		uint64_t ms = std::max(pr.ms, 1ULL); // To avoid a divide-by-zero error when calculating the nodes/second!
++		uint64_t ms = (std::max<uint64_t>)(pr.ms, 1ULL); // To avoid a divide-by-zero error when calculating the nodes/second!
+ 		Output(
+ 			"info string Total: "
+ 			+ std::to_string(pr.perftNodes)
+diff --git a/ColossusChess/UGI.cpp b/ColossusChess/UGI.cpp
+index 5e492ba..c33be13 100644
+--- a/ColossusChess/UGI.cpp
++++ b/ColossusChess/UGI.cpp
+@@ -6,7 +6,7 @@
+ #include <iostream>
+ 
+ #include "Engine.h"
+-#include "SYZYGYPYRRHIC\tbprobe.h"
++#include "SYZYGYPYRRHIC/tbprobe.h"
+ #include "Utilities.h"
+ #include "Polyglot.h"
+ 
+diff --git a/ColossusChess/Utilities.cpp b/ColossusChess/Utilities.cpp
+index 03cb2b3..0e8171e 100644
+--- a/ColossusChess/Utilities.cpp
++++ b/ColossusChess/Utilities.cpp
+@@ -234,7 +234,7 @@ std::vector<std::string> SplitString(const std::string& str)
+ 
+ //----------------------------------------------------------------------------------------------------
+ 
+-inline std::string MyITOA(int i)
++std::string MyITOA(int i)
+ {
+ 	return std::to_string(i);
+ }
+diff --git a/ColossusChess/bitboard.h b/ColossusChess/bitboard.h
+new file mode 120000
+index 0000000..a824315
+--- /dev/null
++++ b/ColossusChess/bitboard.h
+@@ -0,0 +1 @@
++BitBoard.h
+\ No newline at end of file
+diff --git a/ColossusChess/engine.h b/ColossusChess/engine.h
+new file mode 120000
+index 0000000..a69d59b
+--- /dev/null
++++ b/ColossusChess/engine.h
+@@ -0,0 +1 @@
++Engine.h
+\ No newline at end of file
+diff --git a/ColossusChess/globaltypes.h b/ColossusChess/globaltypes.h
+new file mode 120000
+index 0000000..fbe76da
+--- /dev/null
++++ b/ColossusChess/globaltypes.h
+@@ -0,0 +1 @@
++GlobalTypes.h
+\ No newline at end of file
+diff --git a/ColossusChess/main.cpp b/ColossusChess/main.cpp
+index dd8912d..62920ee 100644
+--- a/ColossusChess/main.cpp
++++ b/ColossusChess/main.cpp
+@@ -11,14 +11,16 @@
+ #include "Utilities.h"
+ 
+ //----------------------------------------------------------------------------------------------------
+-#include <Windows.h>
+-//#include <objbase.h>
++// Linux port: niente GUID di Windows, id casuale sufficiente
++#include <sys/time.h>
+ 
+-GUID GenerateGUID()
++static std::string GenerateGUID()
+ {
+-	GUID guid;
+-	CoCreateGuid(&guid);
+-	return guid;
++	struct timeval tv;
++	gettimeofday(&tv, nullptr);
++	char buffer[40];
++	snprintf(buffer, sizeof buffer, "%08lx-%04lx", (unsigned long)tv.tv_sec, (unsigned long)tv.tv_usec);
++	return std::string(buffer);
+ }
+ 
+ // Program entry point
+@@ -27,18 +29,23 @@ int main(int argc, char * argv[])
+ 	// Get the application's path/filename and construct various utility file paths
+ 	std::string ApplicationPathWithExe, ApplicationPath, EXEName;
+ 	ApplicationPathWithExe = argv[0];
+-	size_t index = ApplicationPathWithExe.rfind("\\");
+-	ApplicationPath = ApplicationPathWithExe.substr(0, index);
+-	EXEName = ApplicationPathWithExe.substr(index + 1);
+-	GUID guid = GenerateGUID();
+-	wchar_t guidBuffer[40];
+-	StringFromGUID2(guid, guidBuffer, 40);
+-	std::string guidString(guidBuffer, guidBuffer + wcslen(guidBuffer));
+-	LogFileName = ApplicationPath + "\\" + EXEName + "." + guidString + ".log.txt"; // e.g. ColossusChess2026d.exe.{2FDED51F-0EE9-4D3E-A45C-9AC446C43CB5}.log.txt
++	size_t index = ApplicationPathWithExe.rfind('/');
++	if (index == std::string::npos)
++	{
++		ApplicationPath = ".";
++		EXEName = ApplicationPathWithExe;
++	}
++	else
++	{
++		ApplicationPath = ApplicationPathWithExe.substr(0, index);
++		EXEName = ApplicationPathWithExe.substr(index + 1);
++	}
++	std::string guidString = GenerateGUID();
++	LogFileName = ApplicationPath + "/" + EXEName + "." + guidString + ".log.txt";
+ 	Logging = false;
+-	SyzygyPathLogFileName = ApplicationPath + "\\" + EXEName + ".SyzygyPathLog.txt";
+-	ErrorFileName = ApplicationPath + "\\" + EXEName + "." + guidString + ".error.txt";
+-	INIPath = ApplicationPath + "\\ColossusChess.ini";
++	SyzygyPathLogFileName = ApplicationPath + "/" + EXEName + ".SyzygyPathLog.txt";
++	ErrorFileName = ApplicationPath + "/" + EXEName + "." + guidString + ".error.txt";
++	INIPath = ApplicationPath + "/ColossusChess.ini";
+ 	
+ 	// Logging required? (Do this immediately here to capture any startup messages below)
+ 	ReadINI("Logging", "Log");
+@@ -96,10 +103,10 @@ int main(int argc, char * argv[])
+ 
+ 	//----------------------------------------------------------------------------------------------------
+ 
+-	// Load the NNUE from the embedded resource
++	// Linux port: carica le NNUE dai file .bin accanto all'eseguibile
+ 	std::string result, version;
+ 	int loaded;
+-	loaded = Nnue.ReadAllNNUEsFromResourceChess768(version);
++	loaded = Nnue.ReadAllNNUEsFromFileChess768(ApplicationPath + "/ColossusChessNNUEv2", version);
+ 	if (loaded == 0)
+ 	{
+ 		std::string errorMessage;
+diff --git a/ColossusChess/shim/Windows.h b/ColossusChess/shim/Windows.h
+new file mode 100644
+index 0000000..81d905a
+--- /dev/null
++++ b/ColossusChess/shim/Windows.h
+@@ -0,0 +1 @@
++#include "windows.h"
+diff --git a/ColossusChess/shim/processthreadsapi.h b/ColossusChess/shim/processthreadsapi.h
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ColossusChess/shim/sysinfoapi.h b/ColossusChess/shim/sysinfoapi.h
+new file mode 100644
+index 0000000..e69de29
+diff --git a/ColossusChess/shim/windows.h b/ColossusChess/shim/windows.h
+new file mode 100644
+index 0000000..43a049a
+--- /dev/null
++++ b/ColossusChess/shim/windows.h
+@@ -0,0 +1,183 @@
++/* Shim minimo di compatibilita' Windows -> Linux per compilare Colossus
++   Chess 2026 su Linux. Fornisce solo cio' che il sorgente usa davvero. */
++#ifndef LINUX_WINDOWS_SHIM_H
++#define LINUX_WINDOWS_SHIM_H
++
++#ifdef __linux__
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cstdint>
++#include <ctime>
++#include <unistd.h>
++#include <sched.h>
++#include <cstring>
++#include <strings.h>
++#include <sys/mman.h>
++#include <cpuid.h>
++#include <chrono>
++
++typedef void *HANDLE;
++typedef void *HMODULE;
++typedef void *HRSRC;
++typedef void *HGLOBAL;
++typedef void *LPVOID;
++typedef void *LPCVOID;
++typedef unsigned long DWORD;
++typedef unsigned short WORD;
++typedef unsigned char BYTE;
++typedef int BOOL;
++typedef unsigned int UINT;
++typedef size_t SIZE_T;
++typedef const char *LPCSTR;
++typedef char *LPSTR;
++typedef long LONG_PTR;
++typedef void *PHANDLE;
++
++#define INVALID_HANDLE_VALUE ((HANDLE)-1)
++#define GENERIC_READ         0x80000000L
++#define FILE_SHARE_READ      0x00000001L
++#define OPEN_EXISTING        3
++#define FILE_ATTRIBUTE_NORMAL 0x80
++#define PAGE_READONLY        2
++#define PAGE_READWRITE       4
++#define FILE_MAP_READ        4
++#define MEM_RESERVE          0x2000
++#define MEM_COMMIT           0x1000
++#define MEM_RELEASE          0x8000
++#define MEM_LARGE_PAGES      0x20000000
++#define RT_RCDATA            ((LPCSTR)10)
++#define TOKEN_ADJUST_PRIVILEGES 0x20
++#define TOKEN_QUERY          0x8
++#define CP_UTF8              65001
++
++typedef union _LARGE_INTEGER {
++    long long QuadPart;
++    struct { DWORD LowPart; long HighPart; } u;
++} LARGE_INTEGER, *PLARGE_INTEGER;
++
++static inline BOOL QueryPerformanceCounter(LARGE_INTEGER *v)
++{
++    using namespace std::chrono;
++    v->QuadPart = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
++    return 1;
++}
++static inline BOOL QueryPerformanceFrequency(LARGE_INTEGER *v)
++{
++    v->QuadPart = 1000000000LL;
++    return 1;
++}
++static inline unsigned long long GetTickCount64(void)
++{
++    using namespace std::chrono;
++    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
++}
++static inline DWORD GetTickCount(void) { return (DWORD)GetTickCount64(); }
++static inline void Sleep(DWORD ms) { usleep(ms * 1000u); }
++static inline DWORD GetCurrentProcessorNumber(void) { return (DWORD)sched_getcpu(); }
++static inline DWORD GetLargePageMinimum(void) { return 0; }
++
++#define __cpuid(info, func)                                                  \
++    do { unsigned a_, b_, c_, d_;                                            \
++         __get_cpuid_count((func), 0, &a_, &b_, &c_, &d_);                   \
++         (info)[0] = (int)a_; (info)[1] = (int)b_;                           \
++         (info)[2] = (int)c_; (info)[3] = (int)d_; } while (0)
++
++/* tracciamento delle allocazioni VirtualAlloc per VirtualFree */
++#include <map>
++static std::map<void *, size_t> &shim_allocs()
++{
++    static std::map<void *, size_t> m;
++    return m;
++}
++static inline LPVOID VirtualAlloc(LPVOID, SIZE_T size, DWORD, DWORD)
++{
++    void *p = mmap(nullptr, size, PROT_READ | PROT_WRITE,
++                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (p == MAP_FAILED) return nullptr;
++    shim_allocs()[p] = size;
++    return p;
++}
++static inline BOOL VirtualFree(LPVOID p, SIZE_T, DWORD)
++{
++    if (!p) return 0;
++    auto &m = shim_allocs();
++    auto it = m.find(p);
++    size_t size = (it != m.end()) ? it->second : 4096;
++    if (it != m.end()) m.erase(it);
++    return munmap(p, size) == 0;
++}
++
++static inline HANDLE CreateFileA(LPCSTR, DWORD, DWORD, LPVOID, DWORD, DWORD, HANDLE)
++{ return INVALID_HANDLE_VALUE; }
++static inline HANDLE CreateFileMappingA(HANDLE, LPVOID, DWORD, DWORD, DWORD, LPCSTR)
++{ return nullptr; }
++static inline LPVOID MapViewOfFile(HANDLE, DWORD, DWORD, DWORD, SIZE_T) { return nullptr; }
++static inline BOOL UnmapViewOfFile(LPCVOID) { return 0; }
++static inline BOOL CloseHandle(HANDLE) { return 0; }
++static inline HMODULE GetModuleHandleA(LPCSTR) { return nullptr; }
++static inline HRSRC FindResourceA(HMODULE, LPCSTR, LPCSTR) { return nullptr; }
++static inline HGLOBAL LoadResource(HMODULE, HRSRC) { return nullptr; }
++static inline LPVOID LockResource(HGLOBAL) { return nullptr; }
++static inline DWORD SizeofResource(HMODULE, HRSRC) { return 0; }
++static inline BOOL OpenProcessToken(HANDLE, DWORD, PHANDLE) { return 0; }
++static inline BOOL AdjustTokenPrivileges(HANDLE, BOOL, LPVOID, DWORD, LPVOID, LPVOID) { return 0; }
++static inline BOOL LookupPrivilegeValueA(LPCSTR, LPCSTR, LPVOID) { return 0; }
++
++#define fopen_s(pFile, filename, mode) \
++    ((*(pFile) = fopen((filename), (mode))) == nullptr ? 1 : 0)
++#define _stricmp strcasecmp
++#define _strnicmp strncasecmp
++
++static inline void *_aligned_malloc(size_t size, size_t alignment)
++{
++    void *p = nullptr;
++    if (posix_memalign(&p, alignment < sizeof(void *) ? sizeof(void *) : alignment, size) != 0)
++        return nullptr;
++    return p;
++}
++static inline void _aligned_free(void *p) { free(p); }
++
++#endif /* __linux__ */
++#endif /* LINUX_WINDOWS_SHIM_H */
++
++/* intrinsics MSVC e altro shim (parte protetta da guardia propria) */
++#ifndef LINUX_SHIM_EXTRA
++#define LINUX_SHIM_EXTRA
++#define __forceinline inline __attribute__((always_inline))
++#define _BitScanForward64(p, bb) ((*(p) = (unsigned long)__builtin_ctzll(bb)), 0)
++#define _BitScanReverse64(p, bb) ((*(p) = (unsigned long)(63 - __builtin_clzll(bb))), 0)
++#define __popcnt64(x) __builtin_popcountll(x)
++/* _tzcnt_u64/_lzcnt_u64 li fornisce GCC con -mbmi/-mlzcnt */
++
++#include <immintrin.h>
++#include <climits>
++#define __declspec(x)
++static inline int strcpy_s(char *d, const char *s) { if (!d || !s) return 1; strcpy(d, s); return 0; }
++template<typename T> static inline int strcpy_s(char *d, T, const char *s) { return strcpy_s(d, s); }
++#define strtok_s(a, b, c) strtok_r((a), (b), (c))
++#define ctime_s(buf, n, tm) ctime_r((tm), (buf))
++#define ui64 ULL
++
++typedef struct { DWORD LowPart; long HighPart; } LUID, *PLUID;
++typedef struct { DWORD LuidLow; DWORD Attributes; } LUID_AND_ATTRIBUTES_SHIM;
++typedef struct { DWORD PrivilegeCount; struct { LUID Luid; DWORD Attributes; } Privileges[1]; } TOKEN_PRIVILEGES, *PTOKEN_PRIVILEGES;
++#define SE_PRIVILEGE_ENABLED 2
++#define SE_LOCK_MEMORY_NAME "SeLockMemoryPrivilege"
++#define ERROR_SUCCESS 0
++typedef struct { DWORD dwLength; } OSVERSIONINFO_SHIM;
++static inline HANDLE GetCurrentProcess(void) { return (HANDLE)1; }
++static inline DWORD GetLastError(void) { return 0; }
++static inline BOOL GetFileSizeEx(HANDLE, LARGE_INTEGER *) { return 0; }
++static inline HMODULE GetModuleHandle(LPCSTR n) { return GetModuleHandleA(n); }
++static inline HRSRC FindResource(HMODULE m, LPCSTR n, LPCSTR t) { return FindResourceA(m, n, t); }
++static inline BOOL LookupPrivilegeValue(LPCSTR s1, LPCSTR s2, LPVOID p) { return LookupPrivilegeValueA(s1, s2, p); }
++#define _byteswap_uint64(x) __builtin_bswap64(x)
++#define _byteswap_ushort(x) __builtin_bswap16(x)
++#ifndef FALSE
++#define FALSE 0
++#define TRUE 1
++#endif
++#endif /* LINUX_SHIM_EXTRA */
++#define MAXINT INT_MAX
+diff --git a/ColossusChess/shim/winnt.h b/ColossusChess/shim/winnt.h
+new file mode 100644
+index 0000000..e69de29

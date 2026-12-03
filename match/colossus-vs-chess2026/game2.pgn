@@ -1,0 +1,11 @@
+[Event "?"]
+[Site "?"]
+[Date "????.??.??"]
+[Round "?"]
+[White "Chess 2026 (C64 engine)"]
+[Black "Colossus Chess 2026"]
+[Result "0-1"]
+[TimeControl "5s/move"]
+
+1. d4 Nf6 2. c4 e6 3. Nc3 Bb4 4. e3 O-O 5. Bd3 d5 6. Ne2 dxc4 7. Bxc4 Be7 8. e4 c5 9. d5 exd5 10. exd5 a6 11. Bb3 b5 12. Bf4 Re8 13. d6 Bf8 14. Bd5 Ra7 15. Kf1 Rd7 16. Qb3 Nxd5 17. Qxd5 b4 18. Bg5 Qb6 19. Nb1 Rxd6 20. Qb3 c4 21. Qc2 Bf5 22. Qc1 Bd3 23. Be3 Qb7 24. Rg1 Nc6 25. Ke1 Bxe2 26. Kxe2 Nd4+ 27. Kf1 c3 28. Nxc3 bxc3 29. bxc3 Nf5 30. c4 Nxe3+ 31. fxe3 Qe4 32. Qc3 Rf6+ 33. Ke1 Bb4 34. Qxb4 Qxe3+ 35. Kd1 Rf2 36. Qd6 Qe2+ 37. Kc1 Qc2# 0-1
+

@@ -258,6 +258,29 @@ The search also uses:
 At the leaves it runs a **quiescence search** (captures/promotions only) so the
 static evaluation is not taken while the position is still "noisy".
 
+### Static evaluation
+
+The evaluation is material plus **piece-square tables** (PST): one 64-byte
+signed table per piece type, mirrored for black, so every positional term
+below costs nothing at the leaves — no extra code runs, the tables are
+indexed by square. To favour classical opening play the tables reward:
+
+- **center control**: pawns on d4/e4/d5/e5 score the most, and the squares
+  in front of the home pawns (c3–f3 / c6–f6) keep a small bonus so central
+  pawn pushes are supported;
+- **minor-piece development**: knights and bishops still on their home
+  squares (b1/g1/b8/g8, c1/f1/c8/f8) carry a penalty, so developing pieces
+  beats repeated pawn moves;
+- **king safety (middlegame)**: castled squares score clearly above the
+  uncastled home squares (g1 most, c1 next); the table is swapped for a
+  separate endgame table when non-pawn material drops, where centralization
+  of the king is worth more than shelter;
+- the queen's home square keeps a small plus as a gentle anti-early-queen
+  nudge.
+
+All positional deltas are small compared to any piece value, so the engine
+never gives material to chase a positional bonus.
+
 - Pruning never changes the chosen move, only the node count.
 - Best case visits about `2 * b^(d/2)` nodes instead of `b^d`.
 - On the 6502, `alpha`/`beta` are 16-bit; mate scores are offset by the ply so

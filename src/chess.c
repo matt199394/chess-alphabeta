@@ -40,7 +40,6 @@ static u8 bookOn;
 static u8  histPly;                       /* ply della ricerca in corso */
 static s16 evalWhite;
 static s16 npm;          /* materiale non-pedone totale: serve per il finale */
-static u8  pinToken;           /* token del nodo corrente */
 static u8  inCheckFlag;
 /* pollAbort nel BSS (azzerato = nessuna callback, stessa semantica):
    risparmia i 2 byte di DATA, preziosi sotto $8800 */
@@ -107,13 +106,17 @@ static u8  histTab[15][64];
 #define PSTIDX(c, sq) \
     ((u8)((c) == BLACK ? sq64[sq] : (u8)(sq64[sq] ^ 0x38)))
 
-/* stato del re calcolato una volta per nodo. pinKind/pinStamp stanno in
-   XSEG (256 byte) per tenere il BSS sotto lo schermo a $8400; XSEG non
-   viene azzerato dal crt0: init_engine() li mette a zero */
+/* stato del re calcolato una volta per nodo. Le inchiodature stanno in
+   slot per-ply: cosi' i nodi figli non contaminano quelli padri. Il vecchio
+   schema a token ripristinato dopo ogni figlio riusava lo stesso valore di
+   pinToken tra stati fratelli: is_legal leggeva inchiodature di un'altra
+   posizione e rifiutava mosse legali (e il libro perdeva la validazione).
+   XSEG non viene azzerato dal crt0: init_engine() azzera pinCnt */
 #pragma bss-name(push, "XSEG")
-static u8 pinKind[128];       /* 0 = libero, 1 = colonna, 2 = traversa,
+static u8 pinCnt[MAXPLY];     /* quante case inchiodate per ply */
+static u8 pinSq[MAXPLY][8];   /* case inchiodate (max una per direzione) */
+static u8 pinKd[MAXPLY][8];   /* 1 = colonna, 2 = traversa,
                                  3 = diagonale \\, 4 = diagonale / */
-static u8 pinStamp[128];      /* token del nodo che ha scritto pinKind */
 #pragma bss-name(pop)
 
 static const s16 pieceVal[7] = { 0, 100, 320, 330, 500, 900, 0 };
@@ -265,8 +268,7 @@ void init_engine(void)
     memset(scoreBuf, 0, sizeof(scoreBuf));
     memset(keyHist, 0, sizeof(keyHist));
     memset(histTab, 0, sizeof(histTab));
-    memset(pinKind, 0, sizeof(pinKind));
-    memset(pinStamp, 0, sizeof(pinStamp));
+    memset(pinCnt, 0, sizeof(pinCnt));
     memset(undos, 0, sizeof(undos));
     memset(board, 0, sizeof(board));
 }
@@ -830,22 +832,16 @@ void commit_move(u16 m)
 /* legalita' rapida: scacco e inchiodature calcolati una volta per nodo */
 /* ------------------------------------------------------------------ */
 
-static void compute_king_info(void)
+static void compute_king_info(u8 ply)
 {
-    VLOCAL u8 s, p, t, k, d, first, us, them;
+    VLOCAL u8 s, p, t, k, d, first, us, them, np;
     VLOCAL s8 off;
-
-    pinToken++;
-    if (pinToken == 0) {          /* wrap: invalida tutto, capita ogni 256 nodi */
-        u8 z;
-        for (z = 0; z < 128; z++) pinStamp[z] = 0;
-        pinToken = 1;
-    }
 
     us = side;
     them = (u8)(side ^ 1);
     k = kingSq[us];
     inCheckFlag = attacked(k, them);
+    np = 0;
 
     for (d = 0; d < 8; d++) {
         off = qOff[d];
@@ -862,8 +858,11 @@ static void compute_king_info(void)
                         t = PT(p);
                         if (orthoDir[d] ? (t == ROOK || t == QUEEN)
                                         : (t == BISHOP || t == QUEEN)) {
-                            pinKind[first] = pinKindOfDir[d];
-                            pinStamp[first] = pinToken;
+                            if (np < 8) {
+                                pinSq[ply][np] = first;
+                                pinKd[ply][np] = pinKindOfDir[d];
+                                np++;
+                            }
                         }
                     }
                     break;
@@ -872,6 +871,7 @@ static void compute_king_info(void)
             s = (u8)(s + off);
         }
     }
+    pinCnt[ply] = np;
 }
 
 /* versione lenta e sempre corretta: applica, verifica, annulla */
@@ -907,9 +907,9 @@ static u8 push_legal(u16 m)
 }
 
 /* filtro veloce: usa scacco e inchiodature del nodo corrente */
-static u8 is_legal(u16 m)
+static u8 is_legal(u16 m, u8 ply)
 {
-    VLOCAL u8 from, to, pc, kind;
+    VLOCAL u8 from, to, pc, kind, i;
 
 #ifdef FORCE_SLOW_LEGAL
     return test_legal(m);          /* usato solo dai test differenziali */
@@ -929,7 +929,9 @@ static u8 is_legal(u16 m)
         return ok;
     }
 
-    kind = (pinStamp[from] == pinToken) ? pinKind[from] : 0;
+    kind = 0;
+    for (i = 0; i < pinCnt[ply]; i++)
+        if (pinSq[ply][i] == from) { kind = pinKd[ply][i]; break; }
     if (kind) {
         switch (kind) {
         case 1:  return (u8)((from & 7) == (to & 7));
@@ -950,9 +952,9 @@ u8 legal_moves(u16 *list)
     u8 n, i, k = 0;
 
     n = gen_moves(list, 0);
-    compute_king_info();
+    compute_king_info(0);
     for (i = 0; i < n; i++)
-        if (is_legal(list[i])) {
+        if (is_legal(list[i], 0)) {
             list[k] = list[i];
             k++;
         }
@@ -1220,7 +1222,7 @@ static s16 quiesce(s16 alpha, s16 beta, u8 ply, u8 qd)
 {
     u16 *list;
     s16 *sc;
-    u8 n, i, from, to, pc, chk, legal = 0, svTok;
+    u8 n, i, from, to, pc, chk, legal = 0;
     u16 m;
     s16 stand = 0, score, best;
 
@@ -1233,9 +1235,8 @@ static s16 quiesce(s16 alpha, s16 beta, u8 ply, u8 qd)
     list = moveBuf[ply];
     sc = scoreBuf[ply];
     n = gen_moves(list, 1);
-    compute_king_info();
+    compute_king_info(ply);
     chk = inCheckFlag;
-    svTok = pinToken;
 
     if (chk) {
         /* sotto scacco: niente stand-pat, si cercano tutte le evasioni */
@@ -1262,13 +1263,12 @@ static s16 quiesce(s16 alpha, s16 beta, u8 ply, u8 qd)
         if (chk) {
             if (!push_legal(m)) continue;
         } else {
-            if (!is_legal(m)) continue;
+            if (!is_legal(m, ply)) continue;
             make_move(m);
         }
         legal = 1;
         score = (s16)(-quiesce((s16)-beta, (s16)-alpha, (u8)(ply + 1), (u8)(qd + 1)));
         unmake_move(m);
-        pinToken = svTok;           /* invalida le inchiodature del figlio */
         inCheckFlag = chk;
         if (stopFlag) return alpha;
         if (score > best) best = score;
@@ -1283,7 +1283,7 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
 {
     u16 *list;
     s16 *sc;
-    u8 n, i, k, kq, chk, legal = 0, svTok, ord, first = 1;
+    u8 n, i, k, kq, chk, legal = 0, ord, first = 1;
     u16 m;
     s16 score, best = -EVAL_INF, ev, fut;
     s8 dd;
@@ -1300,9 +1300,8 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
     list = moveBuf[ply];
     sc = scoreBuf[ply];
     n = gen_moves(list, 0);
-    compute_king_info();
+    compute_king_info(ply);
     chk = inCheckFlag;
-    svTok = pinToken;
     if (chk) depth = (s8)(depth + 1);    /* estensione scacco */
     dd = (s8)(depth - 1);
 
@@ -1332,7 +1331,6 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
         posKey = svKey;
         epSq = svEp;
         halfmove = svHalf;
-        pinToken = svTok;
         inCheckFlag = chk;
         if (stopFlag) return 0;
         if (score >= beta) return beta;
@@ -1369,7 +1367,7 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
         if (chk) {
             if (!push_legal(m)) continue;
         } else {
-            if (!is_legal(m)) continue;
+            if (!is_legal(m, ply)) continue;
             make_move(m);
         }
         legal = 1;
@@ -1390,7 +1388,6 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
                                       (u8)(ply + 1)));
         }
         unmake_move(m);
-        pinToken = svTok;
         inCheckFlag = chk;
         if (stopFlag) return 0;
         if (score > best) best = score;

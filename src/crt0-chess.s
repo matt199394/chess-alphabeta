@@ -16,7 +16,9 @@
         .import         BSOUT
         .import         __MAIN_START__, __MAIN_SIZE__   ; Linker generated
         .import         __CSTACK_TOP__                  ; from configure file
-        .importzp       ST
+; Status word del BASIC (ST e' stato rimosso dal runtime cc65):
+; _exit ci scrive il codice di ritorno di main().
+ST              :=      $90
 
         .include        "zeropage.inc"
         .include        "c64.inc"

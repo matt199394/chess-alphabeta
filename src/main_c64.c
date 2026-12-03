@@ -13,6 +13,7 @@
 #include "chess.h"
 #include "book.h"
 #include "charset_img.h"
+#include "charset_mc.h"
 
 /* stato UI in XSEG: il BSS sotto $8800 e' scarso, questa RAM e' libera.
    E' una struct unica perche' XSEG NON viene azzerato dal crt0 (solo il
@@ -73,6 +74,14 @@ static u8 ai1Level = 2;           /* tempo AI 1 (bianco): 30 SEC */
 static u8 ai2Level = 2;           /* tempo AI 2 (nero): 30 SEC */
 static u8 humanSel = WHITE;       /* colore umano scelto nel menu (PLAY lo ripristina dopo una partita AI vs AI) */
 
+/* lo stile pezzi (0 = hires, 1 = multicolor) sta fuori dalla struct:
+   XSEG e' pieno al byte (c64-chess.cfg) mentre il BSS ha ancora spazio;
+   il crt0 azzera il BSS, quindi all'avvio si parte in hires */
+#pragma bss-name(push, "BSS")
+static u8 s_mc;
+#pragma bss-name(pop)
+#define mcMode      s_mc
+
 /* cronologia per l'elenco e l'undo: ultime HIST_MAX semimosse, coppie
  * allineate (lo scarto avviene a due a due) */
 #define HIST_MAX 22
@@ -117,6 +126,51 @@ static u16 gameHist[HIST_LEN];
 #define OVER_KEY_ROW 24
 #define PANEL_W    13             /* larghezza del pannello sinistro (colonne 0..12) */
 
+/* ---- stile pezzi: hires / multicolor ------------------------------
+   In MC le coppie di bit valgono: 00 = $D021 (contorno), 01 = $D022
+   (corpo dei bianchi), 10 = $D023 (corpo dei neri), 11 = color RAM
+   (campo della casa). Con MCM attivo la color RAM accetta solo i
+   colori 0-7: i grigi della scacchiera hires diventano blu/ciano. */
+#define MC_BODY_WHITE COLOR_WHITE
+#define MC_BODY_BLACK COLOR_BLACK
+#define MC_SQ_DARK    COLOR_BLUE
+#define MC_SQ_LIGHT   COLOR_CYAN
+#define MC_HI_AI      COLOR_RED      /* ultima mossa dell'AI */
+#define MC_CURSOR     COLOR_GREEN    /* cursore joystick / editor */
+
+static u8 board_shade(u8 light)
+{
+    if (mcMode) return light ? MC_SQ_LIGHT : MC_SQ_DARK;
+    return light ? COLOR_GRAY3 : COLOR_GRAY1;
+}
+
+/* scambia i glifi dei pezzi nel charset: in MC i due set occupano gli
+ * stessi slot degli hires (64-117 neri, 118-171 bianchi); gli hires si
+ * ripristinano dall'immagine CHARDAT, cosi' non serve una copia di
+ * backup in RAM */
+static void pieces_load(void)
+{
+    if (mcMode) {
+        memcpy((void *)(CHR_BASE + 64 * 8),  glyph_mc[1][0][0], 54 * 8);
+        memcpy((void *)(CHR_BASE + 118 * 8), glyph_mc[0][0][0], 54 * 8);
+    } else {
+        memcpy((void *)(CHR_BASE + 64 * 8), charset_img + 64 * 8, 108 * 8);
+    }
+}
+
+/* applica lo stile corrente: glifi dei pezzi + bit MCM del VIC */
+static void style_apply(void)
+{
+    pieces_load();
+    if (mcMode) {
+        POKE(0xD022, MC_BODY_WHITE);
+        POKE(0xD023, MC_BODY_BLACK);
+        POKE(0xD016, (u8)(PEEK(0xD016) | 0x10));
+    } else {
+        POKE(0xD016, (u8)(PEEK(0xD016) & (u8)~0x10));
+    }
+}
+
 /* ================================================================== */
 /* i glyph dei pezzi sono nell'immagine charset_img.h (segmento CHARDAT) */
 /* ------------------------------------------------------------------ */
@@ -151,7 +205,9 @@ static void scr_put(u8 x, u8 y, u8 code, u8 color)
 {
     u16 o = (u16)(y * 40 + x);
     POKE((u16)(SCR_BASE + o), code);
-    POKE((u16)(COL_BASE + o), color);
+    /* con MCM attivo i colori >= 8 rendono la cella multicolor: i testi
+       restano hires usando solo i colori 0-7 */
+    POKE((u16)(COL_BASE + o), mcMode ? (u8)(color & 7) : color);
 }
 
 static void scr_puts(u8 x, u8 y, const char *s, u8 color)
@@ -351,22 +407,24 @@ static u8 piece_code(u8 p, u8 cr, u8 cc)
 }
 
 /* colore della casa: giallo = selezione o destinazione dell'ultima
-   mossa, cyan = cursore joystick (l'evidenziazione vince su tutto);
-   altrimenti la scacchiera grigia a basso contrasto per OGNI cella:
-   il campo dei glyph e' a bit 1, quindi l'alternanza si vede anche
-   attorno ai pezzi; i corpi (bit 0) prendono $D021 nero */
+   mossa, cyan/verde = cursore joystick (l'evidenziazione vince su
+   tutto); altrimenti la scacchiera a basso contrasto per OGNI cella:
+   il campo dei glyph (bit 1 / coppia 11) prende il colore della casa,
+   quindi l'alternanza si vede anche attorno ai pezzi; i corpi prendono
+   $D021 (hires) o $D022/$D023 (multicolor) */
 static u8 square_color(u8 sq)
 {
     /* ultima mossa: giallo se l'ha fatta l'umano (o l'AI1 in AI vs AI),
-       rosa se l'ha fatta l'AI (o l'AI2) */
+       rosa/rosso se l'ha fatta l'AI (o l'AI2) */
     if (sq == h2) {
-        if (aiVsAi) return (lastMover == WHITE) ? COLOR_YELLOW : COLOR_LIGHTRED;
-        return (lastMover == human) ? COLOR_YELLOW : COLOR_LIGHTRED;
+        u8 ai = mcMode ? MC_HI_AI : COLOR_LIGHTRED;
+        if (aiVsAi) return (lastMover == WHITE) ? COLOR_YELLOW : ai;
+        return (lastMover == human) ? COLOR_YELLOW : ai;
     }
     if (sq == joyFrom) return COLOR_YELLOW;
-    if (sq == joyCursor) return COLOR_CYAN;
+    if (sq == joyCursor) return mcMode ? MC_CURSOR : COLOR_CYAN;
     /* a1 scura: (traversa+colonna) pari -> scura, dispari -> chiara */
-    return ((u8)((sq >> 4) + (sq & 7)) & 1) ? COLOR_GRAY3 : COLOR_GRAY1;
+    return board_shade((u8)(((sq >> 4) + (sq & 7)) & 1));
 }
 
 /* disegna una casa 3x3: campo colorato con il colore della casa
@@ -379,6 +437,7 @@ static void draw_square(u8 sq)
     p = board[sq];
     if (emptyBoard) p = 0;
     col = square_color(sq);
+    if (mcMode) col = (u8)((col & 7) | 8);   /* bit 3 = cella multicolor */
     r = flip ? (u8)(sq >> 4) : (u8)(7 - (sq >> 4));
     f = flip ? (u8)(7 - (sq & 7)) : (u8)(sq & 7);
     x = (u8)(BOARD_X + 3 * f);
@@ -755,6 +814,8 @@ static void title_square(u8 x, u8 y, u8 p, u8 col)
     u8 cr, cc, code;
     u16 sbase = (u16)(SCR_BASE + y * 40 + x);
 
+    if (mcMode) col = (u8)((col & 7) | 8);   /* bit 3 = cella multicolor */
+
     for (cr = 0; cr < 3; cr++) {
         for (cc = 0; cc < 3; cc++) {
             code = piece_code(p, cr, cc);
@@ -782,7 +843,7 @@ static void title_screen(void)
             u8 p = (r == 0) ? MAKE_PIECE((u8)(backrank[f] + 1), WHITE)
                             : MAKE_PIECE(PAWN, WHITE);
             title_square((u8)(x + 3 * f), (u8)(6 + 3 * r), p,
-                         ((f + r) & 1) ? COLOR_GRAY3 : COLOR_GRAY1);
+                         board_shade((u8)((f + r) & 1)));
         }
     }
 
@@ -792,7 +853,7 @@ static void title_screen(void)
             u8 p = (r == 0) ? MAKE_PIECE(PAWN, BLACK)
                             : MAKE_PIECE((u8)(backrank[f] + 1), BLACK);
             title_square((u8)(x + 3 * f), (u8)(15 + 3 * r), p,
-                         ((f + r) & 1) ? COLOR_GRAY3 : COLOR_GRAY1);
+                         board_shade((u8)((f + r) & 1)));
         }
     }
 
@@ -1042,8 +1103,8 @@ static const char *const lvName[5] =
     { "5 SEC", "10 SEC", "30 SEC", "1 MIN", "TIMELESS" };
 
 /* le voci gia' scelte sono in giallo, la voce sotto il cursore ha la
- * freccia; su/giu' ricircolano sui 12 elementi (5 tempi, 2 colori,
- * PLAY, AI VS AI, CUSTOM, CREDITS, HELP) */
+ * freccia; su/giu' ricircolano sui 13 elementi (5 tempi, 2 colori,
+ * PLAY, AI VS AI, CUSTOM, CREDITS, HELP, HIRES/MULTICOLOR) */
 static void menu_draw(u8 cur)
 {
     u8 i;
@@ -1059,6 +1120,7 @@ static void menu_draw(u8 cur)
     put_item(17, (u8)(cur == 9), "CUSTOM", COLOR_WHITE);
     put_item(18, (u8)(cur == 10), "CREDITS", COLOR_WHITE);
     put_item(19, (u8)(cur == 11), "HELP", COLOR_WHITE);
+    put_item(20, (u8)(cur == 12), mcMode ? "MULTICOLOR" : "HIRES", COLOR_WHITE);
 }
 
 /* intestazioni del pannello menu (menu_run e ritorno dai credits) */
@@ -1334,9 +1396,16 @@ static void menu_run(void)
                 menu_redraw(cur);
                 continue;
             }
-            else {
+            else if (cur == 11) {
                 sfx_move(0);
                 help_screen();
+                menu_redraw(cur);
+                continue;
+            }
+            else {
+                sfx_move(0);
+                mcMode ^= 1;
+                style_apply();
                 menu_redraw(cur);
                 continue;
             }
@@ -1344,7 +1413,7 @@ static void menu_run(void)
             menu_draw(cur);
             continue;
         }
-        cur = (e & JB_UP) ? (u8)((cur + 11) % 12) : (u8)((cur + 1) % 12);
+        cur = (e & JB_UP) ? (u8)((cur + 12) % 13) : (u8)((cur + 1) % 13);
         sfx_menu();
         menu_draw(cur);
     }

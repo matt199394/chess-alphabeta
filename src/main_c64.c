@@ -129,13 +129,14 @@ static u16 gameHist[HIST_LEN];
    In MC le coppie di bit valgono: 00 = $D021 (contorno), 01 = $D022
    (corpo dei bianchi), 10 = $D023 (corpo dei neri), 11 = color RAM
    (campo della casa). Con MCM attivo la color RAM accetta solo i
-   colori 0-7: i grigi della scacchiera hires diventano blu/ciano. */
+   colori 0-7: i grigi della scacchiera hires diventano giallo/verde. */
 #define MC_BODY_WHITE COLOR_WHITE
 #define MC_BODY_BLACK COLOR_BLACK
-#define MC_SQ_DARK    COLOR_BLUE
-#define MC_SQ_LIGHT   COLOR_CYAN
+#define MC_SQ_DARK    COLOR_GREEN
+#define MC_SQ_LIGHT   COLOR_YELLOW
 #define MC_HI_AI      COLOR_RED      /* ultima mossa dell'AI */
-#define MC_CURSOR     COLOR_GREEN    /* cursore joystick / editor */
+#define MC_HI_FROM    COLOR_PURPLE   /* partenza / ultima mossa umana */
+#define MC_CURSOR     COLOR_CYAN     /* cursore joystick / editor */
 
 static u8 board_shade(u8 light)
 {
@@ -144,18 +145,20 @@ static u8 board_shade(u8 light)
 }
 
 /* un byte hires (campo a bit 1, corpo a bit 0) -> byte multicolor: la
-   coppia 11 resta color RAM, la coppia mista diventa contorno ($D021),
-   la coppia 00 diventa il corpo (body: 0x55 = 01 bianchi, 0xAA = 10
-   neri). body ha le due bit di ogni coppia uguali, quindi body & mask
-   e' gia' la coppia allineata. */
-static u8 mc_byte(u8 h, u8 body)
+   coppia 11 resta color RAM, la coppia 00 diventa il corpo (body:
+   0x55 = 01 bianchi, 0xAA = 10 neri), la coppia mista diventa edge
+   (0x00 = contorno nero per i neri, invisibile sul corpo nero; per i
+   bianchi 0x55, cosi' il pezzo resta tutto bianco senza profilo nero).
+   body/edge hanno le due bit di ogni coppia uguali, quindi & mask e'
+   gia' la coppia allineata. */
+static u8 mc_byte(u8 h, u8 body, u8 edge)
 {
     u8 out = 0, m = 0xC0, i, pair;
 
     for (i = 0; i < 4; i++) {
         pair = (u8)(h & m);
         if (pair == 0)       pair = (u8)(body & m);
-        else if (pair != m)  pair = 0;
+        else if (pair != m)  pair = (u8)(edge & m);
         out |= pair;
         m >>= 2;
     }
@@ -173,7 +176,7 @@ static void pieces_load(void)
 {
     const u8 *src = (const u8 *)0x0400;
     u8 *dst = (u8 *)(CHR_BASE + 64 * 8);
-    u8 g, b, body;
+    u8 g, b, body, edge;
 
     if (!mcMode) {
         memcpy(dst, src, 108 * 8);
@@ -182,9 +185,11 @@ static void pieces_load(void)
     for (g = 0; g < 108; g++) {
         const u8 *s = (g < 54) ? src + g * 8 : src + (g - 54) * 8;
 
-        body = (g >= 54) ? 0x55 : 0xAA;   /* prima i neri, poi i bianchi */
+        /* prima i neri, poi i bianchi: i bianchi non hanno contorno */
+        body = (g >= 54) ? 0x55 : 0xAA;
+        edge = (g >= 54) ? 0x55 : 0x00;
         for (b = 0; b < 8; b++)
-            dst[g * 8 + b] = mc_byte(s[b], body);
+            dst[g * 8 + b] = mc_byte(s[b], body, edge);
     }
 }
 
@@ -436,22 +441,24 @@ static u8 piece_code(u8 p, u8 cr, u8 cc)
     return (u8)(base + (u8)((PT(p) - 1) * 9) + (u8)(cr * 3 + cc));
 }
 
-/* colore della casa: giallo = selezione o destinazione dell'ultima
-   mossa, cyan/verde = cursore joystick (l'evidenziazione vince su
-   tutto); altrimenti la scacchiera a basso contrasto per OGNI cella:
+/* colore della casa: giallo (viola in MC) = selezione o destinazione
+   dell'ultima mossa, cyan (ciano in MC) = cursore joystick
+   (l'evidenziazione vince su tutto); altrimenti la scacchiera a basso
+   contrasto per OGNI cella:
    il campo dei glyph (bit 1 / coppia 11) prende il colore della casa,
    quindi l'alternanza si vede anche attorno ai pezzi; i corpi prendono
    $D021 (hires) o $D022/$D023 (multicolor) */
 static u8 square_color(u8 sq)
 {
-    /* ultima mossa: giallo se l'ha fatta l'umano (o l'AI1 in AI vs AI),
-       rosa/rosso se l'ha fatta l'AI (o l'AI2) */
+    /* ultima mossa: giallo/viola se l'ha fatta l'umano (o l'AI1 in AI
+       vs AI), rosa/rosso se l'ha fatta l'AI (o l'AI2) */
     if (sq == h2) {
         u8 ai = mcMode ? MC_HI_AI : COLOR_LIGHTRED;
-        if (aiVsAi) return (lastMover == WHITE) ? COLOR_YELLOW : ai;
-        return (lastMover == human) ? COLOR_YELLOW : ai;
+        u8 hu = mcMode ? MC_HI_FROM : COLOR_YELLOW;
+        if (aiVsAi) return (lastMover == WHITE) ? hu : ai;
+        return (lastMover == human) ? hu : ai;
     }
-    if (sq == joyFrom) return COLOR_YELLOW;
+    if (sq == joyFrom) return mcMode ? MC_HI_FROM : COLOR_YELLOW;
     if (sq == joyCursor) return mcMode ? MC_CURSOR : COLOR_CYAN;
     /* a1 scura: (traversa+colonna) pari -> scura, dispari -> chiara */
     return board_shade((u8)(((sq >> 4) + (sq & 7)) & 1));

@@ -19,9 +19,10 @@ build.
   multicolor mode the piece glyphs are converted on the fly from the
   solid hi-res ones and written back into the same charset slots, and
   the VIC-II MCM bit is set — both armies are solid (white pieces from
-  `$D022`, black from `$D023`), the checkerboard becomes blue/cyan,
-  the cursor green and the AI's last move red, since multicolor cells
-  only accept colors 0–7.
+  `$D022`, black from `$D023`), the checkerboard becomes yellow/green,
+  the cursor cyan, the player's departure square purple and the AI's
+  last move red, since multicolor cells only accept colors 0–7. The
+  white bodies carry no black outline (mixed bit pairs join the body).
 - **CUSTOM** position editor: an empty board where the cursor (joystick or
   CRSR keys) places any piece on any square with FIRE (empty → white pieces →
   black pieces), `C` clears the board, `T` picks the side to move, `S` starts
@@ -49,8 +50,8 @@ build.
   exclusive; `tools/white_solid.py` can regenerate a solid-white set
   (inverted black glyphs) if preferred.
 - Last-move highlight: yellow for the player's move, pink for the
-  computer's (red in multicolor mode); in AI vs. AI games yellow = AI 1
-  (white), pink/red = AI 2 (black).
+  computer's (purple / red in multicolor mode); in AI vs. AI games
+  yellow = AI 1 (white), pink/red = AI 2 (black).
   The highlight recolors the square field (one color per cell in hi-res
   char mode).
 - The joystick cursor only appears once the stick is moved, and any

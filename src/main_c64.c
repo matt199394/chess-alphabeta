@@ -733,8 +733,13 @@ static void apply_move(u16 m)
    decide la profondita' fissa, non il tempo; thinkSeconds e' solo un
    tettuccio di sicurezza per non bloccare la macchina sui livelli alti
    (se scatta, think() ripiega sull'ultima profondita' completata).
-   Tabelle in RODATA al posto dello switch: CODE e' il segmento pieno */
-static const u8 lvDepth[4] = { 1, 4, 6, 8 };
+   La richiesta va oltre le 12 ply di moveBuf/scoreBuf (720 byte a ply
+   in XSEG, regione quasi piena): il clamp a MAXPLY-2 tiene l'orizzonte
+   dentro il budget di ply e lascia alla quiescenza almeno un ply di
+   catture, senza cui le foglie sarebbero piu' deboli di una ricerca
+   meno profonda. Tabelle in RODATA al posto dello switch: CODE e' il
+   segmento pieno */
+static const u8 lvDepth[4] = { 2, 8, 12, 16 };
 static const u8 lvQmax[4]  = { 0, 2, 4, 6 };
 static const u8 lvTsec[4]  = { 0, 8, 20, 90 };
 
@@ -745,6 +750,7 @@ static void set_level(u8 l)
     nodeLimit = 0;
     quiesceMax = lvQmax[l];
     thinkSeconds = lvTsec[l];
+    if (depth > (u8)(MAXPLY - 2)) depth = (u8)(MAXPLY - 2);
 }
 
 /* scratch del bilancio materiale in XSEG (non azzerato: show_material

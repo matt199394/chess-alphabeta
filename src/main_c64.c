@@ -162,16 +162,16 @@ static u8 mc_byte(u8 h, u8 body)
     return out;
 }
 
-/* prepara i glifi dei pezzi nel charset (glyph 64-171). Gli hires si
- * ricopiano dall'immagine CHARDAT; gli MC si convertono al volo
- * dall'arte SOLIDA dei glifi neri (64-117): neri con corpo $D023 e
- * bianchi pieni con corpo $D022 ($D022/$D023), entrambi sulla
- * scacchiera visibile (coppia 11 = color RAM). Convertendo anche i
- * bianchi dall'arte solida, i glifi "a contorno" (che in MC risultereb
- * blocchi del colore della casa con una linea bianca) non si usano. */
+/* prepara i glifi dei pezzi nel charset (glyph 64-171). Sorgente e' la
+ * copia pristine dei glifi hires a $0400 (vedi main): gli MC si
+ * convertono al volo dall'arte SOLIDA dei glifi neri (64-117), neri con
+ * corpo $D023 e bianchi pieni con corpo $D022, entrambi sulla
+ * scacchiera visibile (coppia 11 = color RAM). Non si puo' leggere dal
+ * charset stesso: il pass nero lo riscrive, e il pass bianco convertirebbe
+ * i byte gia' convertiti (corpo nero con bordo bianco). */
 static void pieces_load(void)
 {
-    const u8 *src = charset_img + 64 * 8;
+    const u8 *src = (const u8 *)0x0400;
     u8 *dst = (u8 *)(CHR_BASE + 64 * 8);
     u8 g, b, body;
 
@@ -1610,6 +1610,14 @@ int main(void)
     /* glyph casa vuota (0xE0): otto byte a 0xFF a $8F00, fuori dall'
        immagine CHARDAT che si ferma a glyph 207 ($8E7F) */
     memset((void *)0x8F00, 0xFF, 8);
+
+    /* copia pristine dei glifi hires dei pezzi (glyph 64-171) in RAM
+       fuori dal banco VIC: $0400-$075F e' la RAM dello "schermo" default
+       del KERNAL, che non usiamo (lo schermo e' a $BC00). charset_img
+       vive nel charset stesso ($8800), quindi non puo' fare da sorgente
+       intatta: pieces_load() la riscrive convertendo. Da qui partono
+       sia la conversione MC sia il ripristino hires. */
+    memcpy((void *)0x0400, (void *)(CHR_BASE + 64 * 8), 108 * 8);
 
     init_engine();
     pollAbort = menu_check;

@@ -10,23 +10,65 @@
  */
 
 #include "chess.h"
+#include "book.h"
 #include <string.h>
 #include <time.h>
 
+/* board in XSEG per lasciare respiro al BSS sotto lo schermo (su C64
+   l'accesso e' identico); new_game() la inizializza sempre per intero */
+#pragma bss-name(push, "XSEG")
 u8  board[128];
+#pragma bss-name(pop)
+/* Le variabili di stato piccole stanno nel segmento BSS (RAM a $8E80,
+ * c64-chess.cfg, coda libera del charset: i glyph 208-255 sono
+ * inutilizzati), azzerato dal crt0 come sempre; new_game()/think()
+ * inizializzano comunque ciascuna variabile prima dell'uso. */
+#pragma bss-name(push, "BSS")
 u8  side;
 u8  castle;
 s8  epSq;
 u8  halfmove;
 u8  kingSq[2];
 u16 posKey;
+u8  posKeyHi;      /* chiave effettiva a 24 bit: lo 16 + hi 8. A 16 bit
+                       la ricerca generava ~6 falsi "pareggio per ripetizione"
+                       per think() (comparazioni/65536): la chiave estesa li
+                       riduce di 256 volte con 1 byte per componente */
 u8  gamePly;
-u16 keyHist[MAXKEYS];
 u32 nodes;
-
+/* stato del libro d'aperture: bookOn lo disattiva setup_custom_pos
+   (posizione non standard). Il limite di ply e' gamePly: parte da 0 in
+   new_game e si risincronizza da solo dopo l'undo (undo_pair riparte
+   da new_game e ripiazza la storia con commit_move) */
+static u8 bookOn;
 static u8  histPly;                       /* ply della ricerca in corso */
+static s16 evalWhite;
+static s16 npm;          /* materiale non-pedone totale: serve per il finale */
+static u8  inCheckFlag;
+/* pollAbort nel BSS (azzerato = nessuna callback, stessa semantica):
+   risparmia i 2 byte di DATA, preziosi sotto $8800 */
+u8 (*pollAbort)(void);
+#pragma bss-name(pop)
+
+/* keyHist sta in XSEG (RAM a $9C40-$BBE9, c64-chess.cfg) per tenere il
+ * BSS sotto il charset a $8800; ogni voce e' scritta prima di essere
+ * letta (reset_history() imposta keyHist[0]). keyHistHi e zPieceHi
+ * stanno qui: XSEG ha margine dalla riduzione MAXMOVES 120->100 */
+#pragma bss-name(push, "XSEG")
+u16 keyHist[MAXKEYS];
+u8  keyHistHi[MAXKEYS];
+/* zobrist word alto: indicizzato per codice pezzo ridotto
+ * (tipo-1) + 6*colore (12 righe invece di 15/16: 768 byte) */
+static u8 zPieceHi[12][64];
+#pragma bss-name(pop)
+
+/* I due buffer di ricerca (4800 byte) non stanno nel BSS sotto $8400:
+   stanno in XSEG, regione RAM a $9C40-$BBE9 (c64-chess.cfg). Il crt0
+   non azzera XSEG: init_engine() li mette a zero esplicitamente. */
+#pragma bss-name(push, "XSEG")
 static u16 moveBuf[MAXPLY][MAXMOVES];
 static s16 scoreBuf[MAXPLY][MAXMOVES];
+#pragma bss-name(pop)
 
 typedef struct {
     s16 eval;
@@ -40,34 +82,72 @@ typedef struct {
     u8  rookFrom;
     u8  rookTo;
     u16 key;
+    u8  keyHi;
 } Undo;
 
+/* undos in XSEG: su C64 l'accesso e' identico (tutta RAM) ma alleggerisce
+   il BSS sotto lo schermo; init_engine() la azzera */
+#pragma bss-name(push, "XSEG")
 static Undo undos[MAXSEARCH];
-
-/* materiale + tabelle posizionali, mantenuto in modo incrementale
-   (dal punto di vista del bianco). Azzera il costo della evaluate(). */
-static s16 evalWhite;
-static s16 npm;          /* materiale non-pedone totale: serve per il finale */
+#pragma bss-name(pop)
 
 /* ------------------------------------------------------------------ */
 /* tabelle                                                             */
 /* ------------------------------------------------------------------ */
 
+/* la tabella zobrist dei pezzi (1920 byte) sta nel segmento CSTAT, RAM
+ * a $C000-$C7FF (regione CSTAT, c64-chess.cfg): XSEG non basta piu' a
+ * contenere XSEG + SRCHRAM (il codice della quiescenza a $9240) e
+ * questa RAM e' libera sotto lo stack del C (crt0: sp parte da $D000 e
+ * le frame cc65 sono poche decine di byte, la discesa resta oltre $1200
+ * byte sopra l'ultimo byte di CSTAT a $CB3F).
+ * Come XSEG non viene azzerato dal crt0: init_engine() la riempie per
+ * intero prima di ogni uso */
+#pragma bss-name(push, "CSTAT")
 static u16 zPiece[15][64];
+#pragma bss-name(pop)
+
+/* anche le tabelle zobrist e sq64 stanno in XSEG: init_engine() le
+ * inizializza sempre prima dell'uso */
+#pragma bss-name(push, "XSEG")
 static u16 zCastle[16];
 static u16 zEp[8];
 static u16 zSide;
 static u8  sq64[128];
-static u8  pstIdx[2][128];
+/* history heuristic: [pezzo][casa di destinazione], valori 0..90 sempre
+ * sotto il minimo MVV-LVA delle catture (100) e dei killer (95).
+ * Anche histTab (960 byte) sta in CSTAT: XSEG non basta piu', vedi
+ * zPiece sopra; init_engine() la azzera prima dell'uso */
+#pragma bss-name(push, "CSTAT")
+static u8  histTab[15][64];
+#pragma bss-name(pop)
 
-/* stato del re calcolato una volta per nodo */
-static u8 pinKind[128];       /* 0 = libero, 1 = colonna, 2 = traversa,
+/* indice nelle tabelle posizionali: per il bianco la traversa va
+   specchiata (indice = 56 - 8*traversa + colonna, cioe' XOR 0x38 sui
+   bit di traversa), per il nero coincide con sq64. Prima era una
+   tabella pstIdx[2][128] (256 byte di BSS): su C64 il BSS finiva
+   oltre $8400 e corrompeva lo schermo. */
+#define PSTIDX(c, sq) \
+    ((u8)((c) == BLACK ? sq64[sq] : (u8)(sq64[sq] ^ 0x38)))
+
+/* stato del re calcolato una volta per nodo. Le inchiodature stanno in
+   slot per-ply: cosi' i nodi figli non contaminano quelli padri. Il vecchio
+   schema a token ripristinato dopo ogni figlio riusava lo stesso valore di
+   pinToken tra stati fratelli: is_legal leggeva inchiodature di un'altra
+   posizione e rifiutava mosse legali (e il libro perdeva la validazione).
+   XSEG non viene azzerato dal crt0: init_engine() azzera pinCnt */
+#pragma bss-name(push, "XSEG")
+static u8 pinCnt[MAXPLY];     /* quante case inchiodate per ply */
+static u8 pinSq[MAXPLY][8];   /* case inchiodate (max una per direzione) */
+static u8 pinKd[MAXPLY][8];   /* 1 = colonna, 2 = traversa,
                                  3 = diagonale \\, 4 = diagonale / */
-static u8 pinStamp[128];      /* token del nodo che ha scritto pinKind */
-static u8 pinToken;           /* token del nodo corrente */
-static u8 inCheckFlag;
+#pragma bss-name(pop)
 
-static const s16 pieceVal[7] = { 0, 100, 320, 330, 500, 900, 0 };
+/* La donna sta sopra la somma torre+pezzo minore (950 > 500+330): senza
+ * questo margine, alle profondita' reali del C64 (3-5 ply) il rumore PST
+ * puo' mascherare il saldo di uno scambio D contro C+T e il motore entra
+ * in scambi in perdita credendoli pari (i "sacrifici insensati"). */
+static const s16 pieceVal[7] = { 0, 100, 320, 330, 500, 950, 0 };
 
 static const s8 qOff[8] = { 17, 16, 15, 1, -1, -15, -16, -17 };
 
@@ -94,9 +174,9 @@ static const s8 pstPawn[64] = {
       0,  0,  0,  0,  0,  0,  0,  0,
      50, 50, 50, 50, 50, 50, 50, 50,
      10, 10, 20, 30, 30, 20, 10, 10,
-      5,  5, 10, 25, 25, 10,  5,  5,
-      0,  0,  0, 20, 20,  0,  0,  0,
-      5, -5,-10,  0,  0,-10, -5,  5,
+      5,  5, 10, 30, 30, 10,  5,  5,
+      0,  0,  0, 25, 25,  0,  0,  0,
+      5, -5, -5,  5,  5, -5, -5,  5,
       5, 10, 10,-20,-20, 10, 10,  5,
       0,  0,  0,  0,  0,  0,  0,  0
 };
@@ -109,7 +189,7 @@ static const s8 pstKnight[64] = {
     -30,  0, 15, 20, 20, 15,  0,-30,
     -30,  5, 10, 15, 15, 10,  5,-30,
     -40,-20,  0,  5,  5,  0,-20,-40,
-    -50,-40,-30,-30,-30,-30,-40,-50
+    -50,-60,-30,-30,-30,-30,-60,-50
 };
 
 static const s8 pstBishop[64] = {
@@ -120,7 +200,7 @@ static const s8 pstBishop[64] = {
     -10,  0, 10, 10, 10, 10,  0,-10,
     -10, 10, 10, 10, 10, 10, 10,-10,
     -10,  5,  0,  0,  0,  0,  5,-10,
-    -20,-10,-10,-10,-10,-10,-10,-20
+    -20,-10,-22,-10,-10,-22,-10,-20
 };
 
 static const s8 pstRook[64] = {
@@ -142,7 +222,7 @@ static const s8 pstQueen[64] = {
       0,  0,  5,  5,  5,  5,  0, -5,
     -10,  5,  5,  5,  5,  5,  0,-10,
     -10,  0,  5,  0,  0,  0,  0,-10,
-    -20,-10,-10, -5, -5,-10,-10,-20
+    -20,-10,-10,  5, -5,-10,-10,-20
 };
 
 static const s8 pstKing[64] = {
@@ -153,7 +233,7 @@ static const s8 pstKing[64] = {
     -20,-30,-30,-40,-40,-30,-30,-20,
     -10,-20,-20,-20,-20,-20,-20,-10,
      20, 20,  0,  0,  0,  0, 20, 20,
-     20, 30, 10,  0,  0, 10, 30, 20
+     20, 30, 30,-15,-15, -5, 50, 20
 };
 
 static const s8 pstKingEnd[64] = {
@@ -193,6 +273,14 @@ void init_engine(void)
             s = (u16)(s * 25173u + 13849u);
             zPiece[t][sq] = s;
         }
+    /* word alto della chiave: continuazione dello stesso LCG, byte alto
+       per voce. L'ordine di riga e' il codice pezzo ridotto usato da
+       key_piece/compute_key: (tipo-1) + 6*colore */
+    for (t = 0; t < 12; t++)
+        for (sq = 0; sq < 64; sq++) {
+            s = (u16)(s * 25173u + 13849u);
+            zPieceHi[t][sq] = (u8)(s >> 8);
+        }
     for (t = 0; t < 16; t++) {
         s = (u16)(s * 25173u + 13849u);
         zCastle[t] = s;
@@ -209,9 +297,17 @@ void init_engine(void)
             sq = (u8)((rank << 4) | file);
             q = (u8)((rank << 3) | file);
             sq64[sq] = q;
-            pstIdx[WHITE][sq] = (u8)(((7 - rank) << 3) | file);
-            pstIdx[BLACK][sq] = q;
         }
+
+    /* XSEG non e' azzerato dal crt0 */
+    memset(moveBuf, 0, sizeof(moveBuf));
+    memset(scoreBuf, 0, sizeof(scoreBuf));
+    memset(keyHist, 0, sizeof(keyHist));
+    memset(keyHistHi, 0, sizeof(keyHistHi));
+    memset(histTab, 0, sizeof(histTab));
+    memset(pinCnt, 0, sizeof(pinCnt));
+    memset(undos, 0, sizeof(undos));
+    memset(board, 0, sizeof(board));
 }
 
 void new_game(void)
@@ -251,6 +347,48 @@ void new_game(void)
     refresh_eval();
     compute_key();
     reset_history();
+    bookOn = 1;
+}
+
+/* installa la posizione disegnata dall'editor (gia' in board[]) come
+ * partita: individua i re, concede l'arrocco solo se re e torri stanno
+ * sulle case di partenza. Ritorna 0 = ok, 1 = non ci sono esattamente
+ * i due re, 2 = il re del lato non di turno e' in presa (il trante lo
+ * catturerebbe subito: posizione illegale) */
+static u8 attacked(u8 sq, u8 by);   /* definita sotto */
+
+u8 setup_custom_pos(u8 stm)
+{
+    u8 sq, wk = 0xFF, bk = 0xFF, nwk = 0, nbk = 0;
+
+    for (sq = 0; sq < 128; sq++) {
+        if (sq & 0x88) continue;
+        if (board[sq] == MAKE_PIECE(KING, WHITE)) { wk = sq; nwk++; }
+        else if (board[sq] == MAKE_PIECE(KING, BLACK)) { bk = sq; nbk++; }
+    }
+    if (nwk != 1 || nbk != 1) return 1;
+
+    kingSq[WHITE] = wk;
+    kingSq[BLACK] = bk;
+    side = stm;
+    castle = 0;
+    if (board[4] == MAKE_PIECE(KING, WHITE)) {
+        if (board[7]   == MAKE_PIECE(ROOK, WHITE)) castle |= C_WK;
+        if (board[0]   == MAKE_PIECE(ROOK, WHITE)) castle |= C_WQ;
+    }
+    if (board[116] == MAKE_PIECE(KING, BLACK)) {
+        if (board[119] == MAKE_PIECE(ROOK, BLACK)) castle |= C_BK;
+        if (board[112] == MAKE_PIECE(ROOK, BLACK)) castle |= C_BQ;
+    }
+    epSq = -1;
+    halfmove = 0;
+    refresh_eval();
+    compute_key();
+    reset_history();
+    bookOn = 0;              /* posizione custom: il libro non si applica */
+
+    if (attacked(kingSq[stm ^ 1], stm)) return 2;
+    return 0;
 }
 
 void reset_history(void)
@@ -258,6 +396,7 @@ void reset_history(void)
     gamePly = 0;
     histPly = 0;
     keyHist[0] = posKey;
+    keyHistHi[0] = posKeyHi;
 }
 
 void compute_key(void)
@@ -265,10 +404,14 @@ void compute_key(void)
     u8 sq, p;
 
     posKey = 0;
+    posKeyHi = 0;
     for (sq = 0; sq < 128; sq++) {
         if (sq & 0x88) continue;
         p = board[sq];
-        if (p) posKey ^= zPiece[p][sq64[sq]];
+        if (p) {
+            posKey ^= zPiece[p][sq64[sq]];
+            posKeyHi ^= zPieceHi[(u8)((PT(p) - 1) + 6 * PC(p))][sq64[sq]];
+        }
     }
     posKey ^= zCastle[castle];
     if (epSq >= 0) posKey ^= zEp[epSq & 7];
@@ -336,7 +479,9 @@ u8 in_check(void)
 /* NB: su cc65 le locali finiscono sullo stack software e ogni accesso
    diventa un (sp),y: per le funzioni calde conviene tenerle in BSS.
    gen_moves non e' ricorsiva, quindi e' sicuro. */
+#pragma bss-name(push, "BSS")
 static u8 gm_n;
+#pragma bss-name(pop)
 #ifndef USE_ASM_MOVEGEN
 static u8 gm_rank, gm_file, gm_sq, gm_p, gm_t, gm_c, gm_to;
 #endif
@@ -534,7 +679,7 @@ static s16 pval(u8 p, u8 sq)
 {
     s16 v;
     if (!p) return 0;
-    v = (s16)(pieceVal[PT(p)] + pst_tab(PT(p))[pstIdx[PC(p)][sq]]);
+    v = (s16)(pieceVal[PT(p)] + pst_tab(PT(p))[PSTIDX(PC(p), sq)]);
     return (PC(p) == WHITE) ? v : (s16)(-v);
 }
 
@@ -563,7 +708,10 @@ static u8 is_promo(u16 m)
 
 static void key_piece(u8 sq, u8 pc)
 {
-    if (pc) posKey ^= zPiece[pc][sq64[sq]];
+    if (pc) {
+        posKey ^= zPiece[pc][sq64[sq]];
+        posKeyHi ^= zPieceHi[(u8)((PT(pc) - 1) + 6 * PC(pc))][sq64[sq]];
+    }
 }
 
 static void make_move(u16 m)
@@ -583,6 +731,7 @@ static void make_move(u16 m)
     u->rookFrom = 0xFF;
     u->rookTo   = 0xFF;
     u->key      = posKey;
+    u->keyHi    = posKeyHi;
     u->eval     = evalWhite;
     u->npm      = npm;
 
@@ -622,6 +771,8 @@ static void make_move(u16 m)
         npm = (s16)(npm + pieceVal[promoType[pr]]);
     }
     if (t == PAWN || cap) halfmove = 0;
+    else halfmove++;             /* altrimenti la ripetizione/50 mosse non
+                                    vengono mai raggiunte: halfmove resta 0 */
 
     if (t == KING) {
         kingSq[c] = to;
@@ -657,6 +808,7 @@ static void make_move(u16 m)
 
     histPly++;
     keyHist[(u16)gamePly + (u16)histPly] = posKey;
+    keyHistHi[(u16)gamePly + (u16)histPly] = posKeyHi;
 }
 
 static void unmake_move(u16 m)
@@ -683,6 +835,7 @@ static void unmake_move(u16 m)
     epSq = u->ep;
     halfmove = u->halfmove;
     posKey = u->key;
+    posKeyHi = u->keyHi;
     evalWhite = u->eval;
     npm = u->npm;
 }
@@ -727,22 +880,16 @@ void commit_move(u16 m)
 /* legalita' rapida: scacco e inchiodature calcolati una volta per nodo */
 /* ------------------------------------------------------------------ */
 
-static void compute_king_info(void)
+static void compute_king_info(u8 ply)
 {
-    VLOCAL u8 s, p, t, k, d, first, us, them;
+    VLOCAL u8 s, p, t, k, d, first, us, them, np;
     VLOCAL s8 off;
-
-    pinToken++;
-    if (pinToken == 0) {          /* wrap: invalida tutto, capita ogni 256 nodi */
-        u8 z;
-        for (z = 0; z < 128; z++) pinStamp[z] = 0;
-        pinToken = 1;
-    }
 
     us = side;
     them = (u8)(side ^ 1);
     k = kingSq[us];
     inCheckFlag = attacked(k, them);
+    np = 0;
 
     for (d = 0; d < 8; d++) {
         off = qOff[d];
@@ -759,8 +906,11 @@ static void compute_king_info(void)
                         t = PT(p);
                         if (orthoDir[d] ? (t == ROOK || t == QUEEN)
                                         : (t == BISHOP || t == QUEEN)) {
-                            pinKind[first] = pinKindOfDir[d];
-                            pinStamp[first] = pinToken;
+                            if (np < 8) {
+                                pinSq[ply][np] = first;
+                                pinKd[ply][np] = pinKindOfDir[d];
+                                np++;
+                            }
                         }
                     }
                     break;
@@ -769,6 +919,7 @@ static void compute_king_info(void)
             s = (u8)(s + off);
         }
     }
+    pinCnt[ply] = np;
 }
 
 /* versione lenta e sempre corretta: applica, verifica, annulla */
@@ -804,9 +955,9 @@ static u8 push_legal(u16 m)
 }
 
 /* filtro veloce: usa scacco e inchiodature del nodo corrente */
-static u8 is_legal(u16 m)
+static u8 is_legal(u16 m, u8 ply)
 {
-    VLOCAL u8 from, to, pc, kind;
+    VLOCAL u8 from, to, pc, kind, i;
 
 #ifdef FORCE_SLOW_LEGAL
     return test_legal(m);          /* usato solo dai test differenziali */
@@ -826,7 +977,9 @@ static u8 is_legal(u16 m)
         return ok;
     }
 
-    kind = (pinStamp[from] == pinToken) ? pinKind[from] : 0;
+    kind = 0;
+    for (i = 0; i < pinCnt[ply]; i++)
+        if (pinSq[ply][i] == from) { kind = pinKd[ply][i]; break; }
     if (kind) {
         switch (kind) {
         case 1:  return (u8)((from & 7) == (to & 7));
@@ -847,19 +1000,57 @@ u8 legal_moves(u16 *list)
     u8 n, i, k = 0;
 
     n = gen_moves(list, 0);
-    compute_king_info();
+    compute_king_info(0);
     for (i = 0; i < n; i++)
-        if (is_legal(list[i])) {
+        if (is_legal(list[i], 0)) {
             list[k] = list[i];
             k++;
         }
     return k;
 }
 
+#pragma bss-name(push, "XSEG")
+static u16 pmList[MAXMOVES];   /* usato anche da has_legal_moves (mai
+                                  in nest con book_probe/parse_move) */
+#pragma bss-name(pop)
+
+/* mossa del libro per la posizione corrente (MOVE_NONE se fuori libro):
+   un solo passaggio con campionamento a serbatoio; le coppie della
+   tabella sono gia' uniche (mkbook scarta i duplicati), quindi la
+   scelta e' uniforme tra le aperture distinte. La mossa e' sempre
+   verificata contro i legali: una collisione della chiave a 16 bit non
+   puo' produrre mosse illegali. */
+u16 book_probe(void)
+{
+    static u16 bookRnd;   /* LCG: sonde ravvicinate non ripetono la scelta */
+    u16 i, r, sel = MOVE_NONE;
+    u8 n, j, total = 0;
+
+    if (!bookOn || gamePly >= BOOK_MAXPLY) return MOVE_NONE;
+    n = legal_moves(pmList);
+    bookRnd = (u16)(bookRnd * 25173u + 13849u + (u16)clock());
+    for (i = 0; i < bookCount; i++) {
+        if (bookTab[i].key != posKey || bookTab[i].keyHi != posKeyHi) continue;
+        for (j = 0; j < n && pmList[j] != bookTab[i].move; j++);
+        if (j >= n) continue;
+        total++;
+        /* numero fresco per ogni voce (serve al campionamento a serbatoio:
+           con un solo valore la scelta diventerebbe non uniforme) e xorshift
+           16 bit (7,9,8) per mescolare i bit prima del modulo */
+        bookRnd = (u16)(bookRnd * 25173u + 13849u);
+        r = bookRnd;
+        r = (u16)(r ^ (r << 7));
+        r = (u16)(r ^ (r >> 9));
+        r = (u16)(r ^ (r << 8));
+        if ((u16)(r % total) == 0) sel = bookTab[i].move;
+    }
+    if (!total) bookOn = 0;
+    return sel;
+}
+
 u8 has_legal_moves(void)
 {
-    static u16 buf[MAXMOVES];
-    return (u8)(legal_moves(buf) != 0);
+    return (u8)(legal_moves(pmList) != 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -874,8 +1065,8 @@ s16 evaluate(void)
     v = evalWhite;
 
     if (npm <= 1300) {
-        iw = pstIdx[WHITE][kingSq[WHITE]];
-        ib = pstIdx[BLACK][kingSq[BLACK]];
+        iw = (u8)(sq64[kingSq[WHITE]] ^ 0x38);
+        ib = sq64[kingSq[BLACK]];
         v = (s16)(v + pstKingEnd[iw] - pstKing[iw]);
         v = (s16)(v - (pstKingEnd[ib] - pstKing[ib]));
     }
@@ -886,6 +1077,10 @@ s16 evaluate(void)
 /* regole di patta                                                     */
 /* ------------------------------------------------------------------ */
 
+/* repetition_count e fifty_moves erano nel segmento EVALCODE quando il
+   CODE era pieno; dallo spostamento della quiescenza in SRCHCODE il
+   CODE ha spazio e tornano in CODE (l'EVALCODE non basta piu': il
+   confronto keyHistHi ha allungato repetition_count). */
 u8 repetition_count(void)
 {
     u8 i, cnt = 0;
@@ -898,7 +1093,8 @@ u8 repetition_count(void)
     if (halfmove < 8) return 0;
     if (lim > base) lim = base;
     for (i = 2; i <= lim; i += 2)
-        if (keyHist[base - i] == keyHist[base]) cnt++;
+        if (keyHist[base - i] == keyHist[base] &&
+            keyHistHi[base - i] == keyHistHi[base]) cnt++;
     return cnt;
 }
 
@@ -940,16 +1136,26 @@ u8 insufficient_material(void)
 /* ricerca                                                             */
 /* ------------------------------------------------------------------ */
 
+/* thinkSeconds nel BSS (azzerato = nessun limite, come dall'inizializzatore):
+   quiesceMax resta in DATA perche' i test host non chiamano set_level() */
 u8 quiesceMax = 4;      /* profondita' massima della quiescenza */
-u8 thinkSeconds = 0;    /* 0 = nessun limite di tempo */
-u8 thinkDepth;          /* ultima profondita' completata */
+u8 thinkSeconds;        /* 0 = nessun limite di tempo */
 
+/* killer in XSEG (vedi undos); think() la azzera a ogni ricerca */
+#pragma bss-name(push, "XSEG")
 static u16 killer[MAXPLY][2];   /* mosse che hanno causato un taglio */
+#pragma bss-name(pop)
 
+/* stato di ricerca in BSS (RAM a $8E80, vedi in cima al file): think()
+   inizializza
+   tutto prima dell'uso */
+#pragma bss-name(push, "BSS")
+u8 thinkDepth;          /* ultima profondita' completata */
 static u32 nodeLimit;
 static u32 deadlineTicks;
 static u8  stopFlag;
 static u16 prevBest;
+#pragma bss-name(pop)
 
 static void time_check(void)
 {
@@ -957,6 +1163,11 @@ static void time_check(void)
         stopFlag = 1;
 }
 
+/* la quiescenza e i suoi ausiliari stanno nel segmento SRCHCODE (regione
+ * SRCHRAM, $9240-$9C3F nel file PRG): il CODE sotto $8800 non ha piu'
+ * spazio per le nuove potature (LMP). Tutto RAM, le chiamate tra
+ * segmenti costano un jsr come sempre */
+#pragma code-name(push, "SRCHCODE")
 static s16 move_score(u16 m)
 {
     VLOCAL u8 from, to, pc, cap;
@@ -1063,7 +1274,7 @@ static s16 quiesce(s16 alpha, s16 beta, u8 ply, u8 qd)
 {
     u16 *list;
     s16 *sc;
-    u8 n, i, from, to, pc, chk, legal = 0, svTok;
+    u8 n, i, from, to, pc, chk, legal = 0;
     u16 m;
     s16 stand = 0, score, best;
 
@@ -1071,14 +1282,16 @@ static s16 quiesce(s16 alpha, s16 beta, u8 ply, u8 qd)
     if (nodes >= nodeLimit) { stopFlag = 1; return alpha; }
     time_check();
     if (stopFlag) return alpha;
-    if (ply >= (u8)(MAXPLY - 1) || qd >= quiesceMax) return evaluate();
+    if (ply >= (u8)(MAXPLY - 1)) return evaluate();
 
     list = moveBuf[ply];
     sc = scoreBuf[ply];
     n = gen_moves(list, 1);
-    compute_king_info();
+    compute_king_info(ply);
     chk = inCheckFlag;
-    svTok = pinToken;
+    /* il tetto qd vale solo fuori scacco: sotto scacco si cercano le
+       evasioni comunque (altrimenti il matto esce dall'orizzonte) */
+    if (qd >= quiesceMax && !chk) return evaluate();
 
     if (chk) {
         /* sotto scacco: niente stand-pat, si cercano tutte le evasioni */
@@ -1105,13 +1318,17 @@ static s16 quiesce(s16 alpha, s16 beta, u8 ply, u8 qd)
         if (chk) {
             if (!push_legal(m)) continue;
         } else {
-            if (!is_legal(m)) continue;
+            if (!is_legal(m, ply)) continue;
             make_move(m);
         }
         legal = 1;
-        score = (s16)(-quiesce((s16)-beta, (s16)-alpha, (u8)(ply + 1), (u8)(qd + 1)));
+        /* le evasioni non consumano il budget qd: la quiescenza resta
+           disponibile per risolvere le catene di catture dopo la serie
+           di scacchi (senza questo l'orizzonte si tronca proprio sulle
+           linee forzate piu' pericolose) */
+        score = (s16)(-quiesce((s16)-beta, (s16)-alpha, (u8)(ply + 1),
+                               (u8)(chk ? qd : (qd + 1))));
         unmake_move(m);
-        pinToken = svTok;           /* invalida le inchiodature del figlio */
         inCheckFlag = chk;
         if (stopFlag) return alpha;
         if (score > best) best = score;
@@ -1121,14 +1338,16 @@ static s16 quiesce(s16 alpha, s16 beta, u8 ply, u8 qd)
     if (chk && !legal) return (s16)(-(EVAL_MATE - (s16)ply));
     return best;
 }
+#pragma code-name(pop)
 
 static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
 {
     u16 *list;
     s16 *sc;
-    u8 n, i, k, chk, legal = 0, svTok;
+    u8 n, i, k, kq, chk, legal = 0, ord, first = 1;
     u16 m;
-    s16 score, best = -EVAL_INF;
+    s16 score, best = -EVAL_INF, ev, fut;
+    s8 dd;
 
     nodes++;
     if (nodes >= nodeLimit) { stopFlag = 1; return 0; }
@@ -1142,33 +1361,110 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
     list = moveBuf[ply];
     sc = scoreBuf[ply];
     n = gen_moves(list, 0);
-    compute_king_info();
+    compute_king_info(ply);
     chk = inCheckFlag;
-    svTok = pinToken;
+    if (chk) depth = (s8)(depth + 1);    /* estensione scacco */
+    dd = (s8)(depth - 1);
+
+    /* reverse futility: con shallow depth, se la statica e' gia' sopra
+       beta di un buon margine la ricerca non puo' recuperare: taglia.
+       Solo fuori scacco e lontano dalle beta da matto. */
+    if (!chk && depth <= 3 && beta < EVAL_MATE - 200) {
+        ev = evaluate();
+        if (ev >= (s16)(beta + depth * 120)) return ev;
+    }
+
+    /* null-move (R=2): con molto materiale non-pedone lo zugzwang e'
+       remoto; esclude anche i nodei sotto scacco e le beta da matto */
+    if (!chk && depth >= 3 && npm > 1300 && beta < EVAL_MATE - 200) {
+        u16 svKey = posKey;
+        s8  svEp = epSq;
+        u8  svHalf = halfmove;
+
+        side ^= 1;
+        posKey ^= zSide;
+        if (epSq >= 0) posKey ^= zEp[epSq & 7];
+        epSq = -1;
+        halfmove++;
+        score = (s16)(-search((s8)(depth - 3), (s16)(-beta),
+                              (s16)(-(beta - 1)), (u8)(ply + 1)));
+        side ^= 1;
+        posKey = svKey;
+        epSq = svEp;
+        halfmove = svHalf;
+        inCheckFlag = chk;
+        if (stopFlag) return 0;
+        if (score >= beta) return beta;
+    }
 
     k = partition_tactical(list, n);
     for (i = 0; i < k; i++) sc[i] = move_score(list[i]);
-    i = k;
-    if (killer[ply][0]) i = promote_move(list, n, i, killer[ply][0]);
-    if (killer[ply][1]) i = promote_move(list, n, i, killer[ply][1]);
+    kq = k;
+    if (killer[ply][0]) kq = promote_move(list, n, kq, killer[ply][0]);
+    if (killer[ply][1]) kq = promote_move(list, n, kq, killer[ply][1]);
+    if (kq > k) {
+        sc[k] = 95;              /* i killer stanno sopra la history */
+        if (kq > k + 1) sc[k + 1] = 95;
+    }
+    ord = k;
+    if (depth >= 2) {
+        /* dai nodi a depth 2 in su ordina anche le tranquille con la
+           history: il costo della selezione e' ripagato dai tagli */
+        ord = n;
+        for (i = kq; i < n; i++)
+            sc[i] = (s16)histTab[board[M_FROM(list[i])]][sq64[M_TO(list[i])]];
+    }
+    /* futility a depth 1: le tranquille che non recuperano il margine
+       non vengono prese in considerazione. Solo fuori scacco e solo
+       dopo aver giocato almeno una mossa legale (i verificatori di
+       matto/stallo restano corretti). */
+    fut = (!chk && depth == 1) ? (s16)(evaluate() + 200) : EVAL_INF;
     for (i = 0; i < n; i++) {
-        m = (i < k) ? pick(list, sc, k, i) : list[i];
+        u8 quiet, red;
+
+        m = pick(list, sc, ord, i);
+        quiet = (u8)(!is_tactical(m));  /* prima di make: legge board[] */
+        if (quiet && !chk && legal && fut <= alpha) continue;
+        /* LMP: alle depth basse le tranquille oltre le prime non vengono
+           prese in considerazione (la quiescenza valuta comunque le
+           catture, e alpha non e' vicino a un matto) */
+        if (quiet && !chk && depth <= 2 && i >= (u8)((depth == 1) ? 6 : 12) &&
+            alpha > (s16)(-(EVAL_MATE - 500)))
+            continue;
         if (chk) {
             if (!push_legal(m)) continue;
         } else {
-            if (!is_legal(m)) continue;
+            if (!is_legal(m, ply)) continue;
             make_move(m);
         }
         legal = 1;
-        score = (s16)(-search((s8)(depth - 1), (s16)-beta, (s16)-alpha, (u8)(ply + 1)));
+        if (first) {
+            first = 0;
+            /* prima mossa legale: finestra completa */
+            score = (s16)(-search(dd, (s16)-beta, (s16)-alpha, (u8)(ply + 1)));
+        } else {
+            /* LMR: le tranquille oltre la quarta, fuori scacco, si cercano
+               ridotte di 1 ply. Se la riduzione smentisce (score > alpha) la
+               re-search PVS sotto riparte comunque a profondita' piena. */
+            red = (u8)(quiet && !chk && depth >= 3 && i >= 3 && i >= kq);
+            score = (s16)(-search((s8)(dd - red), (s16)(-(alpha + 1)),
+                                  (s16)-alpha, (u8)(ply + 1)));
+            /* PVS: re-search a finestra completa solo se batte alpha */
+            if (!stopFlag && score > alpha && score < beta)
+                score = (s16)(-search(dd, (s16)-beta, (s16)-alpha,
+                                      (u8)(ply + 1)));
+        }
         unmake_move(m);
-        pinToken = svTok;
         inCheckFlag = chk;
         if (stopFlag) return 0;
         if (score > best) best = score;
         if (best > alpha) alpha = best;
         if (alpha >= beta) {
-            if (!is_tactical(m)) {          /* killer: solo mosse tranquille */
+            if (quiet) {                    /* killer e history: solo tranquille */
+                u8 pc2 = board[M_FROM(m)];
+                u16 h = (u16)(histTab[pc2][sq64[M_TO(m)]] +
+                              (int)(dd + 1) * (int)(dd + 1));
+                histTab[pc2][sq64[M_TO(m)]] = (u8)((h > 90) ? 90 : h);
                 killer[ply][1] = killer[ply][0];
                 killer[ply][0] = m;
             }
@@ -1181,8 +1477,10 @@ static s16 search(s8 depth, s16 alpha, s16 beta, u8 ply)
 
 u16 think(u8 maxDepth, u32 maxNodes, s16 *score)
 {
-    static u16 rootList[MAXMOVES];
-    static s16 rootSc[MAXMOVES];
+    /* la radice usa moveBuf[0]/scoreBuf[0]: search() e quiesce() partono
+       sempre da ply >= 1 e non toccano mai il ply 0 */
+    u16 *const rootList = moveBuf[0];
+    s16 *const rootSc = scoreBuf[0];
     u8 n, i, d;
     u16 m, bestMove;
     s16 alpha, best, s;
@@ -1190,10 +1488,6 @@ u16 think(u8 maxDepth, u32 maxNodes, s16 *score)
     nodes = 0;
     thinkDepth = 0;
     stopFlag = 0;
-    for (i = 0; i < MAXPLY; i++) {
-        killer[i][0] = 0;
-        killer[i][1] = 0;
-    }
     nodeLimit = (maxNodes == 0) ? 0xFFFFFFFFUL : maxNodes;
     deadlineTicks = 0;
     if (thinkSeconds)
@@ -1209,12 +1503,25 @@ u16 think(u8 maxDepth, u32 maxNodes, s16 *score)
     *score = 0;
 
     for (d = 1; d <= maxDepth; d++) {
+        u8 first = 1;
+
         alpha = -EVAL_INF;
         best = -EVAL_INF;
         for (i = 0; i < n; i++) {
             m = pick_root(rootList, rootSc, n, i, prevBest);
+            if (pollAbort && pollAbort()) { histPly = 0; return THINK_ABORT; }
             if (!push_move(m)) continue;
-            s = (s16)(-search((s8)(d - 1), (s16)-EVAL_INF, (s16)-alpha, 1));
+            if (first) {
+                first = 0;
+                s = (s16)(-search((s8)(d - 1), (s16)-EVAL_INF, (s16)-alpha, 1));
+            } else {
+                /* PVS alla radice: finestra nulla, ritenta se batte alpha */
+                s = (s16)(-search((s8)(d - 1), (s16)(-(alpha + 1)),
+                                  (s16)-alpha, 1));
+                if (!stopFlag && s > alpha)
+                    s = (s16)(-search((s8)(d - 1), (s16)-EVAL_INF,
+                                      (s16)-alpha, 1));
+            }
             pop_move(m);
             if (stopFlag) break;
             if (s > best) { best = s; bestMove = m; }
@@ -1244,10 +1551,11 @@ static char lowerc(char ch)
 
 u16 parse_move(const char *s)
 {
-    static u16 list[MAXMOVES];
     char f1, r1, f2, r2;
     u8 from, to, promo = PROMO_Q;
     u8 n, i;
+
+    /* pmList in XSEG: un buffer MAXMOVES nel BSS sballerebbe lo schermo */
 
     while (*s == ' ' || *s == '\t') s++;
     f1 = lowerc(*s);
@@ -1274,13 +1582,13 @@ u16 parse_move(const char *s)
     from = (u8)(((r1 - '1') << 4) | (f1 - 'a'));
     to   = (u8)(((r2 - '1') << 4) | (f2 - 'a'));
 
-    n = legal_moves(list);
+    n = legal_moves(pmList);
     for (i = 0; i < n; i++) {
-        if (M_FROM(list[i]) != from || M_TO(list[i]) != to) continue;
-        if (is_promo(list[i])) {
-            if (M_PROMO(list[i]) == promo) return list[i];
+        if (M_FROM(pmList[i]) != from || M_TO(pmList[i]) != to) continue;
+        if (is_promo(pmList[i])) {
+            if (M_PROMO(pmList[i]) == promo) return pmList[i];
         } else {
-            return list[i];
+            return pmList[i];
         }
     }
     return MOVE_NONE;

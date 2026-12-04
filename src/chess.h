@@ -66,6 +66,7 @@ typedef unsigned long  u32;
 #define M_TO(m)         ((u8)(((m) >> 7) & 0x7F))
 #define M_PROMO(m)      ((u8)(((m) >> 14) & 3))
 #define MOVE_NONE       ((u16)0xFFFF)
+#define THINK_ABORT     ((u16)0xFFFC)  /* think(): ricerca interrotta da pollAbort */
 
 #define PROMO_N 0
 #define PROMO_B 1
@@ -74,20 +75,23 @@ typedef unsigned long  u32;
 
 /*
  * Dimensioni: su C64 servono ~5 KB di RAM per le liste di mosse.
- * MAXMOVES 120 basta per qualunque posizione raggiungibile in partita
- * (il massimo teorico con 9 donne e' 218, ma non si verifica mai).
+ * MAXMOVES 100 copre con margine il massimo delle posizioni raggiungibili
+ * in partita (il massimo teorico con 9 donne e' 218, ma non si verifica
+ * mai; in gioco reale difficilmente si superano gli 80 pseudo-legali).
+ * La riduzione da 120 a 100 libera 960 byte di XSEG per le tabelle
+ * zobrist estese a 24 bit (zPieceHi, vedi chess.c).
  */
 #if defined(__CC65__)
-#define MAXPLY    10
-#define MAXMOVES  120
-#define MAXSEARCH 10
+#define MAXPLY    12     /* 12 ply: servono a profondita' + estensione scacco */
+#define MAXMOVES  100
+#define MAXSEARCH 12
 #else
 #define MAXPLY    16
 #define MAXMOVES  256
 #define MAXSEARCH 16
 #endif
 
-#define MAXKEYS 320
+#define MAXKEYS 128   /* la compattazione tiene comunque le ultime 64 posizioni */
 
 /* stato della posizione (accessibile: serve a FEN/perft) */
 extern u8  board[128];
@@ -97,6 +101,7 @@ extern s8  epSq;          /* -1 oppure casa 0x88 */
 extern u8  halfmove;      /* semimosse dall'ultima irrversibile */
 extern u8  kingSq[2];
 extern u16 posKey;
+extern u8  posKeyHi;      /* word alto della chiave: chiave effettiva a 24 bit */
 extern u8  gamePly;       /* indice in keyHist della posizione corrente */
 extern u16 keyHist[MAXKEYS];
 extern u32 nodes;         /* nodi visitati dall'ultima think() */
@@ -110,6 +115,7 @@ extern u8  thinkDepth;    /* ultima profondita' completata da think() */
 
 void init_engine(void);      /* da chiamare una volta: tabelle zobrist/PST */
 void new_game(void);
+u8  setup_custom_pos(u8 stm);   /* installa la posizione in board[]: 0 ok, 1 re mancante/duplicato, 2 re in presa */
 void reset_history(void);
 void compute_key(void);
 void refresh_eval(void);
@@ -130,5 +136,9 @@ u8   fifty_moves(void);
 u8   insufficient_material(void);
 
 u16  parse_move(const char *s);   /* "e2e4", "e2-e4", "e7e8q" -> mossa o MOVE_NONE */
+
+/* callback opzionale chiamata da think() durante la ricerca:
+   ritorna 1 per interrompere subito (think restituisce THINK_ABORT) */
+extern u8 (*pollAbort)(void);
 
 #endif /* CHESS_H */

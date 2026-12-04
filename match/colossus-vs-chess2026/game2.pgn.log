@@ -1,0 +1,76 @@
+Colossus Chess 2026 (white=False) vs Chess 2026 C64 engine, 5s/mossa
+ 1. d4     C64  d2d4      0.0s [book]
+ 2. ...Nf6 COL  g8f6      5.0s
+ 2. c4     C64  c2c4      0.0s [book]
+ 3. ...e6  COL  e7e6      5.0s
+ 3. Nc3    C64  b1c3      0.0s [book]
+ 4. ...Bb4 COL  f8b4      5.0s
+ 4. e3     C64  e2e3      0.0s [book]
+ 5. ...O-O COL  e8g8      5.0s
+ 5. Bd3    C64  f1d3      0.8s
+ 6. ...d5  COL  d7d5      5.0s
+ 6. Ne2    C64  g1e2      1.0s
+ 7. ...dxc4 COL  d5c4      5.0s
+ 7. Bxc4   C64  d3c4      0.8s
+ 8. ...Be7 COL  b4e7      5.0s
+ 8. e4     C64  e3e4      1.2s
+ 9. ...c5  COL  c7c5      5.0s
+ 9. d5     C64  d4d5      1.2s
+10. ...exd5 COL  e6d5      5.0s
+10. exd5   C64  e4d5      0.9s
+11. ...a6  COL  a7a6      5.0s
+11. Bb3    C64  c4b3      2.4s
+12. ...b5  COL  b7b5      5.0s
+12. Bf4    C64  c1f4      1.0s
+13. ...Re8 COL  f8e8      5.0s
+13. d6     C64  d5d6      1.5s
+14. ...Bf8 COL  e7f8      5.0s
+14. Bd5    C64  b3d5      3.6s
+15. ...Ra7 COL  a8a7      5.0s
+15. Kf1    C64  e1f1      5.0s
+16. ...Rd7 COL  a7d7      5.0s
+16. Qb3    C64  d1b3      1.4s
+17. ...Nxd5 COL  f6d5      5.0s
+17. Qxd5   C64  b3d5      0.4s
+18. ...b4  COL  b5b4      5.0s
+18. Bg5    C64  f4g5      1.0s
+19. ...Qb6 COL  d8b6      5.0s
+19. Nb1    C64  c3b1      1.8s
+20. ...Rxd6 COL  d7d6      5.0s
+20. Qb3    C64  d5b3      1.1s
+21. ...c4  COL  c5c4      5.0s
+21. Qc2    C64  b3c2      1.2s
+22. ...Bf5 COL  c8f5      5.0s
+22. Qc1    C64  c2c1      0.9s
+23. ...Bd3 COL  f5d3      5.0s
+23. Be3    C64  g5e3      1.0s
+24. ...Qb7 COL  b6b7      5.0s
+24. Rg1    C64  h1g1      2.1s
+25. ...Nc6 COL  b8c6      5.0s
+25. Ke1    C64  f1e1      1.3s
+26. ...Bxe2 COL  d3e2      5.0s
+26. Kxe2   C64  e1e2      1.3s
+27. ...Nd4+ COL  c6d4      5.0s
+27. Kf1    C64  e2f1      0.6s
+28. ...c3  COL  c4c3      5.0s
+28. Nxc3   C64  b1c3      0.5s
+29. ...bxc3 COL  b4c3      5.0s
+29. bxc3   C64  b2c3      0.4s
+30. ...Nf5 COL  d4f5      5.0s
+30. c4     C64  c3c4      1.9s
+31. ...Nxe3+ COL  f5e3      5.0s
+31. fxe3   C64  f2e3      0.5s
+32. ...Qe4 COL  b7e4      5.0s
+32. Qc3    C64  c1c3      1.9s
+33. ...Rf6+ COL  d6f6      5.0s
+33. Ke1    C64  f1e1      0.7s
+34. ...Bb4 COL  f8b4      5.0s
+34. Qxb4   C64  c3b4      0.2s
+35. ...Qxe3+ COL  e4e3      1.5s
+35. Kd1    C64  e1d1      0.1s
+36. ...Rf2 COL  f6f2      0.0s
+36. Qd6    C64  b4d6      0.0s
+37. ...Qe2+ COL  e3e2      0.0s
+37. Kc1    C64  d1c1      0.0s
+38. ...Qc2# COL  e2c2      0.0s
+RESULT: 0-1 (checkmate)

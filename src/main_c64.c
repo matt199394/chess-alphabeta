@@ -86,7 +86,7 @@ static u8 s_mc;
 #define HIST_MAX 22
 #define HIST_LEN 224               /* semimosse conservate per l'undo (112 mosse) */
 
-/* storia completa della partita, in XSEG (RAM a $9840-$BBB1, vedi
+/* storia completa della partita, in XSEG (RAM a $9240-$BBE9, vedi
  * c64-chess.cfg): la finestra del display tiene solo le ultime HIST_MAX
  * semimosse, ma l'undo deve poter rigiocare da posizione iniziale anche
  * a partita lunga */
@@ -1635,6 +1635,23 @@ int main(void)
 
     init_engine();
     pollAbort = menu_check;
+
+#ifdef TEST_AIVSAI
+    /* build di verifica: salta title e menu, partita diretta AI vs AI
+       con entrambe le AI al livello HARD (gioco automatico) */
+    aiVsAi = 1;
+    human = 0xFF;
+    ai1Level = 2;
+    ai2Level = 2;
+    new_game();
+    flip = 0;
+    histN = 0; histBase = 0; histLen = 0;
+    aiScore = 0; aiTicks = 0;
+    timers_reset();
+    draw_board();
+    game_loop();
+    return 0;
+#endif
 
     title_screen();
 

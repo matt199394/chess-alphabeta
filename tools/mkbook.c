@@ -22,14 +22,14 @@
 
 /* stub: il generatore non usa il libro, serve solo a soddisfare i
  * riferimenti di book_probe() dentro chess.c */
-const BookEntry bookTab[1] = { {0, 0} };
+const BookEntry bookTab[1] = { {0, 0, 0} };
 const u16 bookCount = 0;
 
 int main(void)
 {
     char line[512], *tok;
     unsigned n = 0;
-    u16 m, tab[4096][2], i;
+    u16 m, tab[4096][3], i;
 
     init_engine();
     printf("/* Generato da tools/mkbook.c con tools/book_lines.txt:\n"
@@ -48,11 +48,14 @@ int main(void)
             /* dedup: le coppie ripetute (prefissi comuni) peserebbero
                la scelta; cosi' book_probe() campiona in modo uniforme
                tra le aperture distinte e le voci coprono piu' albero */
-            for (i = 0; i < n && (tab[i][0] != posKey || tab[i][1] != m); i++);
+            for (i = 0; i < n && (tab[i][0] != posKey ||
+                                  tab[i][1] != posKeyHi ||
+                                  tab[i][2] != m); i++);
             if (i < n) { commit_move(m); continue; }
             tab[n][0] = posKey;
-            tab[n][1] = m;
-            printf("    {0x%04X,0x%04X},\n", posKey, m);
+            tab[n][1] = posKeyHi;
+            tab[n][2] = m;
+            printf("    {0x%04X,0x%02X,0x%04X},\n", posKey, posKeyHi, m);
             n++;
             commit_move(m);
         }

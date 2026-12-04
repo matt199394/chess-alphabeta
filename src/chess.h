@@ -75,12 +75,15 @@ typedef unsigned long  u32;
 
 /*
  * Dimensioni: su C64 servono ~5 KB di RAM per le liste di mosse.
- * MAXMOVES 120 basta per qualunque posizione raggiungibile in partita
- * (il massimo teorico con 9 donne e' 218, ma non si verifica mai).
+ * MAXMOVES 100 copre con margine il massimo delle posizioni raggiungibili
+ * in partita (il massimo teorico con 9 donne e' 218, ma non si verifica
+ * mai; in gioco reale difficilmente si superano gli 80 pseudo-legali).
+ * La riduzione da 120 a 100 libera 960 byte di XSEG per le tabelle
+ * zobrist estese a 24 bit (zPieceHi, vedi chess.c).
  */
 #if defined(__CC65__)
 #define MAXPLY    12     /* 12 ply: servono a profondita' + estensione scacco */
-#define MAXMOVES  120
+#define MAXMOVES  100
 #define MAXSEARCH 12
 #else
 #define MAXPLY    16
@@ -98,6 +101,7 @@ extern s8  epSq;          /* -1 oppure casa 0x88 */
 extern u8  halfmove;      /* semimosse dall'ultima irrversibile */
 extern u8  kingSq[2];
 extern u16 posKey;
+extern u8  posKeyHi;      /* word alto della chiave: chiave effettiva a 24 bit */
 extern u8  gamePly;       /* indice in keyHist della posizione corrente */
 extern u16 keyHist[MAXKEYS];
 extern u32 nodes;         /* nodi visitati dall'ultima think() */

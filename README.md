@@ -9,9 +9,14 @@ build.
 
 - 3×3-character board (24×24) with custom-drawn pieces in a relocated charset.
 - Human vs. computer and AI vs. AI. Strength is chosen as a selectable
-  **think time** (5s, 10s, 30s, 1m, "timeless" = unlimited search to full depth),
-  the same for every setting: maximum depth (8 ply) and full quiescence
-  always; only the clock changes. Per-player choice in the AI vs. AI menu.
+  **level**: EASY (depth 2), MEDIUM (depth 8), HARD (depth 12), STRONG
+  (depth 16), each with its own quiescence limit (0/2/4/6) and a safety
+  think-time cap (0 = none, 8 s, 20 s, 90 s). On the C64 the depth is
+  clamped to `MAXPLY - 2` (10 ply + 1 ply of quiescence: the per-ply move
+  lists live in XSEG and beyond that quiescence would be left without a
+  capture ply, i.e. a worse horizon than a shallower search); on
+  emulator/host the top levels search 12/14 real ply. Per-player choice in
+  the AI vs. AI menu.
 - Cursor menu (joystick or CRSR keys, FIRE/RETURN/SPACE to confirm) to choose
   level and color, plus a full-screen **AI VS AI** submenu that picks the
   strength of each engine separately (AI 1 = white, AI 2 = black). The last
@@ -57,8 +62,8 @@ build.
 - The joystick cursor only appears once the stick is moved, and any
  keypress hides it: typing moves never leaves stray cursor squares on the
   board.
-- **Opening book**: the first moves come instantly from a small book (126
-  positions / 14 opening lines) generated offline with the same engine, so the
+- **Opening book**: the first moves come instantly from a small book (131
+  positions / 19 opening lines) generated offline with the same engine, so the
   Zobrist keys are identical by construction. Every book move is validated
   against the legal move list before being played; out of the book the engine
   falls back to the normal search.
@@ -92,15 +97,22 @@ default `c64.cfg`):
 - `BSSRAM` (`$8E80-$8EFF`, `file = ""`): glyphs 208-255 of the charset block
   are unused, so those 128 bytes host the `BSS` segment (zeroed by the crt0
   via `zerobss` and the linker symbols `__BSS_RUN__`/`__BSS_SIZE__`);
-- `BOOKRAM` (`$9000-$91F9`): the opening book (`BOOK` segment, generated);
-- `ONCRAM` (`$91FA-$923F`): the `ONCE` segment (crt0 one-shot startup code);
+- `BOOKRAM` (`$9000-$931F`): the opening book (`BOOK` segment, generated);
+- `ONCRAM` (`$9320-$934B`): the `ONCE` segment (crt0 one-shot startup code);
   moving it out of `MAIN` frees precious room below `$8800`;
-- `XRAM2` (`$9240-$BBFF`, `file = ""`): the `XSEG` segment with the search
-  buffers (`moveBuf`/`scoreBuf`), the history table (`histTab`) and the other
-  large engine arrays.
+- `SRCHRAM` (`$934C-$A34B`, `fill = yes`): the `SRCHCODE` segment with the
+  quiescence search and its helpers. The code below `$8800` had no room left
+  for the new search pruning (LMP); keeping the PRG a linear image, this
+  region lives in the file and pushes `XRAM2` up;
+- `XRAM2` (`$9D4C-$BBFF`, `file = ""`): the `XSEG` segment with the search
+  buffers (`moveBuf`/`scoreBuf`) and the other large engine arrays;
+- `CSTAT` (`$C000-$CBFF`, `file = ""`): the `CSTAT` segment with the big
+  engine tables (`zPiece` zobrist, `histTab` history heuristic) — XSEG no
+  longer fits them. Free RAM under the C stack (top `$D000`), initialized
+  by `init_engine()` like XSEG;
 
-The PRG is one linear image from `$0801` to `$923F`: charset at file offset
-`$8001`, book at `$8801`, ONCE at `$89FB`.
+The PRG is one linear image from `$0801` to `$A34B`: charset at file offset
+`$8001`, book at `$8801`, ONCE at `$8B21`, search code at `$8B4D`.
 
 ### The custom crt0
 
@@ -132,6 +144,11 @@ c1541 -format "chess,01" d64 chess.d64 -write scacchi64.prg chess
 x64sc -autostart chess.d64
 ```
 
+`make testai` builds `chess-test.prg`, a verification build (`TEST_AIVSAI`)
+that skips title and menu and starts an AI vs. AI game immediately with both
+engines at HARD: useful to run automatic games in VICE
+(`x64sc -warp -limitcycles ...`). The normal build is unchanged.
+
 The build uses `-DUSE_ASM_MOVEGEN` (the `gen6502.s` move generator). The C
 move generator remains available as a reference; the two paths must produce the
 same legal moves.
@@ -143,15 +160,17 @@ The game runs with the VIC-II in **bank 2** (`$8000-$BFFF`), selected by
 
 | Region | Address | Size | Notes |
 |---|---|---|---|
-| Program (code + RODATA + DATA + INIT) | `$0801` – `$87FE` | ~32 KB | BASIC stub, code, const tables |
-| BSS (static variables) | `$8E80` – `$8EF5` | 118 B | engine + UI scratch state, in the unused charset glyphs 208-255 (`BSSRAM` region); zeroed by the crt0 |
+| Program (code + RODATA + DATA + INIT) | `$0801` – `$8166` | ~31 KB | BASIC stub, code, const tables |
+| BSS (static variables) | `$8E80` – `$8EAE` | 47 B | engine + UI scratch state, in the unused charset glyphs 208-255 (`BSSRAM` region); zeroed by the crt0 |
 | Charset (custom) | `$8800` – `$8E7F` | 1664 B | `CHARDAT` segment, loaded from the PRG; the tail window `$8D80-$8E7F` (glyphs 176-207) stores the SAN history; the empty-square glyph `$E0` is written at `$8F00` by `main()` |
-| Opening book | `$9000` – `$91F9` | 504 B | `BOOK` segment, loaded from the PRG (`BOOKRAM` region) |
-| ONCE (crt0 startup) | `$91FA` – `$921F` | 38 B | `ONCRAM` region, executed once at boot |
-| XSEG (engine arrays + history) | `$9240` – `$BBF9` | ~10.7 KB | `moveBuf`/`scoreBuf`, `undos`, zobrist tables, `keyHist`, `gameHist`, `histTab`, `board`, pin/killer tables; cleared/initialized in `init_engine()` |
+| Opening book | `$9000` – `$9290` | 657 B | `BOOK` segment, loaded from the PRG (`BOOKRAM` region); 131 entries of 5 B (24-bit Zobrist key + move) |
+| ONCE (crt0 startup) | `$9320` – `$9345` | 38 B | `ONCRAM` region, executed once at boot |
+| SRCHCODE (quiescence + helpers) | `$934C` – `$9CED` | ~2.5 KB | `SRCHCODE` segment, loaded from the PRG (`SRCHRAM` region) |
+| XSEG (engine arrays + history) | `$9D4C` – `$BA96` | ~7.5 KB | `moveBuf`/`scoreBuf`, `undos`, zobrist tables (minus `zPiece`), `keyHist`, `board`, pin/killer tables; cleared/initialized in `init_engine()` |
 | Screen (video matrix) | `$BC00` – `$BFFF` | 1000 B | 40×25, `$D018` = `$F2` |
 | Color RAM | `$D800` – `$DBE7` | 1000 B | fixed hardware location |
-| Software stack | `$C000` – `$CFFF` | 4096 B | `__CSTACK_TOP__` = `$D000` (custom crt0), `__STACKSIZE__` = `$1000` |
+| CSTAT (big engine tables) | `$C000` – `$CB3F` | ~2.9 KB | `zPiece` zobrist, `histTab` history; outside the PRG, initialized by `init_engine()` |
+| Software stack | `$C000` – `$CFFF` | 4096 B | `__CSTACK_TOP__` = `$D000` (custom crt0), `__STACKSIZE__` = `$1000` (descends from `$D000`, well above `CSTAT`) |
 
 **The critical constraint:** in VIC bank 2 the VIC sees RAM only in
 `$8000-$8FFF`. `$9000-$9FFF` is the character ROM and `$A000-$BFFF` is the
@@ -170,7 +189,7 @@ not your RAM). Therefore:
 
 The engine arrays (search buffers, zobrist tables, `keyHist`, full game
 history, `board`) break the charset rule for the *CPU only*: they live in
-`XSEG` at `$9240-$BBF9`, RAM the VIC never fetches (it only reads the screen
+`XSEG` at `$9D4C-$BA96`, RAM the VIC never fetches (it only reads the screen
 and the charset). The cc65 startup already switches the BASIC ROM off
 (`$01 = ...110`), so the CPU always sees RAM there. **`XSEG` is not zeroed
 by the startup code** (only the BSS is): `init_engine()` clears the engine
@@ -254,6 +273,9 @@ The search also uses:
 - **LMR (late move reductions)** — quiet moves tried after the first few, out
   of check, are searched one ply shallower; if the reduction is refuted
   (`score > alpha`) the PVS re-search below runs at full depth anyway.
+- **LMP (late move pruning)** — at shallow depth (≤ 2) quiet moves beyond
+  the first 6/12 are skipped entirely when alpha is nowhere near a mate:
+  the quiescence search still evaluates the captures.
 
 At the leaves it runs a **quiescence search** (captures/promotions only) so the
 static evaluation is not taken while the position is still "noisy".
